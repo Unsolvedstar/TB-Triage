@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+outputs/_upload_*
+
+frontend/node_modules/
+frontend/dist/
+backend_server.log
+frontend/frontend_dev.log
+
+models/*.pt

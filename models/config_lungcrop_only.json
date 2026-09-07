@@ -1,0 +1,8 @@
+{
+  "architecture": "densenet121",
+  "triage_threshold": 0.7894619703292847,
+  "target_sensitivity": 0.95,
+  "test_auc": 0.9997460317460318,
+  "test_sensitivity_at_threshold": 0.9619047619047619,
+  "test_specificity_at_threshold": 0.9980952380952381
+}

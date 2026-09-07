@@ -1,0 +1,5 @@
+{
+  "base_channels": 32,
+  "img_size": 256,
+  "val_dice": 0.9559684310640607
+}
