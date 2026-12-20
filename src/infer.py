@@ -18,6 +18,7 @@ from src.dataset import build_transforms
 from src.gradcam import denormalize, make_gradcam_overlay
 from src.lung_crop import load_segmentation_model
 from src.model import build_model
+from src.ood import extract_features, ood_score
 
 CKPT_DIR = Path("models")
 
@@ -43,7 +44,15 @@ def load_model_and_config(device):
     return model, config
 
 
-def run_triage(image_path: str, model, config, device, seg_model=None, seg_config=None):
+def score_image(pil_image, model, device, seg_model=None, seg_config=None) -> float:
+    """TB probability only (no Grad-CAM); used for batch recalibration."""
+    transform = build_transforms(train=False, seg_model=seg_model, seg_config=seg_config, device=device)
+    input_tensor = transform(pil_image.convert("RGB")).unsqueeze(0).to(device)
+    with torch.no_grad():
+        return F.softmax(model(input_tensor), dim=1)[0][1].item()
+
+
+def run_triage(image_path: str, model, config, device, seg_model=None, seg_config=None, ood_stats=None):
     transform = build_transforms(train=False, seg_model=seg_model, seg_config=seg_config, device=device)
     image = Image.open(image_path).convert("RGB")
     input_tensor = transform(image).unsqueeze(0).to(device)
@@ -59,11 +68,16 @@ def run_triage(image_path: str, model, config, device, seg_model=None, seg_confi
     rgb_display = denormalize(input_tensor[0])
     overlay = make_gradcam_overlay(model, config["architecture"], input_tensor, rgb_display)
 
-    return {
+    result = {
         "tb_probability": tb_prob,
         "threshold": threshold,
         "flagged_for_priority_review": flagged,
-    }, overlay
+    }
+    if ood_stats is not None:
+        with torch.no_grad():
+            feat = extract_features(model, config["architecture"], input_tensor).cpu().numpy()
+        result.update(ood_score(feat, ood_stats))
+    return result, overlay
 
 
 def main():

@@ -56,7 +56,46 @@ def score_manifest(manifest, model, device, seg_model=None, seg_config=None, bat
     return labels, probs
 
 
-def run_eval(manifest, model, config, device, seg_model=None, seg_config=None, batch_size=16, num_workers=0):
+def bootstrap_ci(labels, probs, metric_fn, n_boot=1000, seed=42, alpha=0.05):
+    """Stratified bootstrap percentile CI for metric_fn(labels, probs).
+
+    Positives and negatives are resampled separately so every replicate keeps
+    both classes (AUC is undefined otherwise). With only ~58 TB cases in the
+    Montgomery holdout, the intervals are wide -- which is the point: they show
+    which model-vs-model differences are real and which are noise.
+    """
+    rng = np.random.default_rng(seed)
+    pos_idx = np.flatnonzero(labels == 1)
+    neg_idx = np.flatnonzero(labels == 0)
+    stats = []
+    for _ in range(n_boot):
+        idx = np.concatenate([
+            rng.choice(pos_idx, size=len(pos_idx), replace=True),
+            rng.choice(neg_idx, size=len(neg_idx), replace=True),
+        ])
+        stats.append(metric_fn(labels[idx], probs[idx]))
+    lo, hi = np.percentile(stats, [100 * alpha / 2, 100 * (1 - alpha / 2)])
+    return float(lo), float(hi)
+
+
+def _operating_point(labels, probs, target_sensitivity):
+    """Specificity and flagged fraction at the threshold that just reaches
+    target_sensitivity on this same data. Optimistic (threshold is tuned on
+    the evaluated set) -- it's the best-case triage queue for this ranking."""
+    thr = find_threshold_for_target_sensitivity(labels, probs, target_sensitivity)
+    sens, spec = sensitivity_at_threshold(labels, probs, thr)
+    return {
+        "threshold": float(thr),
+        "sensitivity": float(sens),
+        "specificity": float(spec),
+        "flagged_fraction": float((probs >= thr).mean()),
+    }
+
+
+def run_eval(
+    manifest, model, config, device, seg_model=None, seg_config=None, batch_size=16, num_workers=0,
+    n_boot=1000,
+):
     labels, probs = score_manifest(
         manifest, model, device, seg_model=seg_model, seg_config=seg_config,
         batch_size=batch_size, num_workers=num_workers,
@@ -66,7 +105,7 @@ def run_eval(manifest, model, config, device, seg_model=None, seg_config=None, b
     sens_05, spec_05 = sensitivity_at_threshold(labels, probs, 0.5)
     sens_tuned, spec_tuned = sensitivity_at_threshold(labels, probs, config["triage_threshold"])
 
-    return {
+    report = {
         "n": len(labels),
         "n_normal": int((labels == 0).sum()),
         "n_tb": int((labels == 1).sum()),
@@ -76,7 +115,18 @@ def run_eval(manifest, model, config, device, seg_model=None, seg_config=None, b
         "triage_threshold": config["triage_threshold"],
         "sensitivity_at_triage_threshold": float(sens_tuned),
         "specificity_at_triage_threshold": float(spec_tuned),
+        "best_case_operating_points": {
+            f"sens_{int(t * 100)}": _operating_point(labels, probs, t) for t in (0.90, 0.95)
+        },
     }
+    if n_boot:
+        report["auc_ci95"] = bootstrap_ci(labels, probs, roc_auc_score, n_boot=n_boot)
+        report["sensitivity_at_triage_threshold_ci95"] = bootstrap_ci(
+            labels, probs,
+            lambda l, p: sensitivity_at_threshold(l, p, config["triage_threshold"])[0],
+            n_boot=n_boot,
+        )
+    return report
 
 
 def recalibrate_threshold(
@@ -138,6 +188,10 @@ def main():
              "calibration split of the held-out manifest itself, vs. the original threshold.",
     )
     parser.add_argument("--calibration-frac", type=float, default=0.5)
+    parser.add_argument(
+        "--n-boot", type=int, default=1000,
+        help="Bootstrap replicates for 95%% confidence intervals (0 disables).",
+    )
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -151,7 +205,7 @@ def main():
     report = run_eval(
         args.manifest, model, config, device,
         seg_model=seg_model, seg_config=seg_config,
-        batch_size=args.batch_size, num_workers=args.num_workers,
+        batch_size=args.batch_size, num_workers=args.num_workers, n_boot=args.n_boot,
     )
     print(json.dumps(report, indent=2))
 

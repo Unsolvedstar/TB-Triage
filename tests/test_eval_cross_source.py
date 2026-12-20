@@ -26,6 +26,43 @@ def test_run_eval_returns_expected_keys(sample_manifest, tiny_model_dir):
     assert report["triage_threshold"] == config["triage_threshold"]
 
 
+def test_run_eval_reports_confidence_intervals_and_operating_points(sample_manifest, tiny_model_dir):
+    model, config = load_classifier(tiny_model_dir, "best_model.pt", "config.json", torch.device("cpu"))
+
+    report = run_eval(str(sample_manifest), model, config, torch.device("cpu"), n_boot=50)
+
+    lo, hi = report["auc_ci95"]
+    assert 0.0 <= lo <= hi <= 1.0
+    assert set(report["best_case_operating_points"]) == {"sens_90", "sens_95"}
+    op = report["best_case_operating_points"]["sens_95"]
+    assert op["sensitivity"] >= 0.95
+    assert 0.0 <= op["flagged_fraction"] <= 1.0
+
+
+def test_run_eval_can_disable_bootstrap(sample_manifest, tiny_model_dir):
+    model, config = load_classifier(tiny_model_dir, "best_model.pt", "config.json", torch.device("cpu"))
+
+    report = run_eval(str(sample_manifest), model, config, torch.device("cpu"), n_boot=0)
+
+    assert "auc_ci95" not in report
+
+
+def test_bootstrap_ci_brackets_point_estimate_and_is_deterministic():
+    import numpy as np
+    from sklearn.metrics import roc_auc_score
+
+    from src.eval_cross_source import bootstrap_ci
+
+    rng = np.random.default_rng(0)
+    labels = np.array([0] * 40 + [1] * 40)
+    probs = np.clip(labels * 0.3 + rng.normal(0.35, 0.2, 80), 0, 1)
+
+    ci = bootstrap_ci(labels, probs, roc_auc_score, n_boot=200, seed=3)
+
+    assert ci[0] <= roc_auc_score(labels, probs) <= ci[1]
+    assert ci == bootstrap_ci(labels, probs, roc_auc_score, n_boot=200, seed=3)
+
+
 def test_run_eval_works_with_lung_crop_enabled(sample_manifest, tiny_model_dir, tiny_segmentation_model_dir):
     model, config = load_classifier(tiny_model_dir, "best_model.pt", "config.json", torch.device("cpu"))
     seg_model, seg_config = load_segmentation_model(device=torch.device("cpu"), ckpt_dir=tiny_segmentation_model_dir)

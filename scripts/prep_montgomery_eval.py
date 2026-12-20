@@ -1,8 +1,8 @@
 """
 Builds a held-out cross-source evaluation manifest (filepath,label,label_name,
 split=test) from the NLM Montgomery County chest X-ray set -- a genuinely
-different source than any of the 4 sources in the main TB classifier's
-training data (Belarus, RSNA, NIAID India, NLM Shenzhen; see README), so
+different source than any of the 3 sources in the main TB classifier's
+training data (Belarus, RSNA, NLM Shenzhen; see README), so
 evaluating on it directly answers "does the classifier generalize across
 sources, or is it still riding the source-artifact shortcut" -- something a
 same-source-mixed train/val/test split can never reveal.

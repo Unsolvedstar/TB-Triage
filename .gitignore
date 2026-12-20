@@ -11,3 +11,10 @@ backend_server.log
 frontend/frontend_dev.log
 
 models/*.pt
+
+# Third-party raw downloads (re-fetchable via scripts/)
+data/raw/pakistan/
+data/raw/pakistan_dl/
+
+# Local reviewer-feedback log (scores + labels only)
+data/feedback.db

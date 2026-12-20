@@ -29,8 +29,10 @@ for likely-positive films, not to replace a radiologist's read.
 on Kaggle (downloads anonymously via `kagglehub`, no API key needed) —
 4,200 512x512 PNG chest X-rays (3,500 Normal / 700 TB), assembled by Rahman
 et al. (Qatar University / Dhaka University / Malaysia) from the NLM
-Shenzhen set, the Belarus set, the NIAID (India) set, and the RSNA China
-set. The NLM's own direct-download mirrors (Shenzhen/Montgomery) were
+Shenzhen set, the Belarus set, and the RSNA (Radiological Society of North
+America) set. The 2,800 NIAID TB portal films described in the dataset's
+own notes need a signed data-sharing agreement and are not in this
+download. The NLM's own direct-download mirrors (Shenzhen/Montgomery) were
 unreachable (403) when this was built, so this pre-combined, pre-curated
 release was used instead.
 
@@ -139,9 +141,9 @@ Everything above was still an indirect proxy — an anatomy-blind probe, not
 the classifier itself, and not evaluated on a source the classifier never
 trained on. `scripts/prep_montgomery_eval.py` + `src/eval_cross_source.py`
 close that gap directly: the **NLM Montgomery County set** (138 images, 80
-Normal / 58 TB, with its own clinical-reading labels) is a fifth source that
-is **not** part of any of the four sources in the classifier's training data
-(Belarus, RSNA, NIAID India, NLM Shenzhen) — it just happens to already be
+Normal / 58 TB, with its own clinical-reading labels) is a fourth source that
+is **not** part of any of the three sources in the classifier's training data
+(Belarus, RSNA, NLM Shenzhen) — it just happens to already be
 sitting on disk because `src/train_segmentation.py` uses it for lung masks.
 Evaluating the trained classifier on it, unseen, is the direct test of
 whether it learned TB pathology or the source shortcut:
@@ -218,14 +220,21 @@ Two free levers were tried, both keeping the Montgomery holdout untouched
 - **More source-diverse training data.** `scripts/add_shenzhen_training_data.py`
   adds the raw NLM Shenzhen set (662 images, already downloaded locally for
   segmentation-mask training) into the classifier's manifest as new
-  **train-split-only** rows. Since Shenzhen is one of the combined Kaggle
-  dataset's own 4 source sets, most of it turned out to already be present:
-  a perceptual-hash dedup check (validated in tests against the exact
-  resize the Kaggle release applies) found **565 of 662 Shenzhen images
-  were near-duplicates already in the manifest** and excluded them — only
-  **97 genuinely new images** (52 Normal / 45 TB) got added
+  **train-split-only** rows. Since the combined Kaggle dataset lists NLM as
+  one of its 3 source sets, a perceptual-hash dedup check was run first. It
+  flagged 565 of the 662 Shenzhen images as near-duplicates and excluded
+  them, so only **97 images** (52 Normal / 45 TB) got added
   (`data/processed/manifest.csv`: 4,200 → 4,297; original preserved as
-  `manifest_pre_shenzhen.csv`). A free, larger, TB-labeled dataset
+  `manifest_pre_shenzhen.csv`).
+  **Correction (20 December 2026): those 565 were false matches.** 276 of
+  them had been matched to a film with the opposite TB label, and the 8x8
+  hash is too coarse to tell similar chest X-rays apart. Comparing 64x64
+  thumbnails of all 662 images with the Kaggle release found no copies
+  (highest correlation 0.945, against about 1.000 for resized copies used
+  as a control). So 565 usable Shenzhen images were left out of training by
+  mistake, and the Kaggle films labelled "NLM" do not appear to come from
+  this Shenzhen set. The results below are still those of the model trained
+  with the 97 images. A free, larger, TB-labeled dataset
   (TBX11K) would have added far more volume, but every public copy found
   requires Kaggle authentication, which this project's anonymous-download
   approach doesn't use — noted here as the natural next data source if that
@@ -268,6 +277,57 @@ segmentation alone, are the actual lever for this problem. The natural
 next increment is more of the same medicine at larger scale — a
 larger free source-diverse dataset (TBX11K, if Kaggle auth becomes
 available) would likely move this further than anything already tried.
+
+#### Confidence intervals on the Montgomery numbers
+
+`src.eval_cross_source` now reports stratified-bootstrap 95% CIs (1,000
+replicates; `--n-boot` to change) and best-case operating points. With only
+58 TB cases the intervals are wide:
+
+| Model | Cross-source AUC (95% CI) | Sens @ tuned threshold (95% CI) | Spec / flagged fraction at 90% sens* | Spec / flagged fraction at 95% sens* |
+|---|---|---|---|---|
+| Pre-lung-crop baseline | 0.769 (0.681-0.853) | 1.7% (0.0-5.2%) | 33.8% / 76.8% | 12.5% / 91.3% |
+| Lung-crop only | 0.715 (0.622-0.797) | 3.4% (0.0-8.6%) | 18.8% / 85.5% | 10.0% / 92.8% |
+| Lung-crop + augmentation + Shenzhen | **0.834 (0.759-0.896)** | 13.8% (5.2-24.1%) | 56.2% / 63.8% | 27.5% / 82.6% |
+
+\*Threshold tuned on the same Montgomery set it is measured on, so these are
+best-case figures, not what a new site would see.
+
+What this changes in the reading above: the pre-lung-crop vs lung-crop-only
+gap (0.769 vs 0.715) is well inside the overlapping intervals, so neither is
+meaningfully better. The augmented model's AUC interval overlaps both, but
+its point estimate is higher and its operating points are better; with this
+holdout size that is suggestive, not proven. Even at 90% sensitivity it
+flags about 64% of all films, so it is still far from a useful triage queue.
+
+#### Second external source: Pakistan hospital set (3,008 images)
+
+`scripts/download_pakistan_data.py` + `scripts/prep_pakistan_eval.py` fetch
+the Mendeley "Dataset of Tuberculosis Chest X-rays Images" (CC BY 4.0, no
+login; 2,494 TB / 514 Normal) as a held-out evaluation set. It has ~43x
+Montgomery's TB cases, so intervals are tight. Caveats: images are 256x256
+JPEGs (vs 512x512 PNG training data), and the Normal files are named
+"others (N)", so "Normal" may mean "not TB". The set is 83% TB, so the
+flagged fraction is naturally high; specificity is the number to read.
+
+| Model | AUC (95% CI) | Sens / spec @ tuned threshold | Spec at 90% sens* | Spec at 95% sens* |
+|---|---|---|---|---|
+| Pre-lung-crop baseline | 0.904 (0.893-0.915) | 99.8% / 0.8% | 68.7% | 37.2% |
+| Lung-crop only | 0.911 (0.897-0.924) | 97.5% / 53.7% | 72.2% | 60.3% |
+| Lung-crop + augmentation + Shenzhen | **0.935 (0.926-0.943)** | 87.1% / 89.5% | 80.5% | 44.4% |
+
+\*Threshold tuned on this same set, so best-case.
+
+Readings: (1) the augmented model ranks best on both external sources, and
+here its interval does not overlap the other two, so that ordering is
+supported. (2) Transfer is much better than on Montgomery (AUC 0.90-0.94 vs
+0.72-0.83), and the augmented model's own tuned threshold lands at a sensible
+operating point (87% sens / 90% spec) instead of collapsing, but the other two
+thresholds behave very differently here (flag nearly everything, or half),
+which shows threshold transfer is unpredictable and per-site recalibration
+is still needed. (3) Do not average these into one claim: Montgomery is
+small and its "Normal" is clinically read; this set is large but its label
+provenance is weaker.
 
 ## Setup
 
@@ -327,6 +387,48 @@ npm install
 npm run dev   # http://localhost:5173, proxies /api to localhost:8000
 ```
 
+### Web app features: trust, adaptation and learning from use
+
+Beyond the ranked queue and Grad-CAM, the web app adds mechanisms aimed at the
+finding above (thresholds and scores do not transfer between sites):
+
+- **Site calibration** (`src/recalibrate.py`, `/api/recalibrate`): upload at
+  least 20 confirmed TB and 20 confirmed normal films from your own clinic and
+  the flag threshold is re-tuned to the target sensitivity. The reported
+  sensitivity/specificity are in-sample, so optimistic.
+- **Reviewer feedback loop** (`src/feedback_store.py`, `src/insights.py`):
+  reviewers mark each case "Confirmed TB" / "Not TB". Scores, flags and labels
+  (never images) go into a local SQLite file, `data/feedback.db`. Once there are
+  20 confirmed cases of each class the threshold re-tunes itself. Priority:
+  explicit site calibration, then learned threshold, then the training default.
+  Only reviewed films carry labels, so the learned threshold inherits any bias
+  in what gets reviewed. The network weights are not updated.
+- **Drift monitor**: compares the flag rate of the latest 50 films with the 50
+  before, and alerts on a shift of 15 points or more.
+- **Arrival and backlog forecast**: weekday-pattern forecast of films/day from
+  the log (after 7 days of use) feeding a simple 30-day queue model that
+  contrasts first-come-first-served review with triaged review.
+- **Input checks** (`src/quality.py`): flags low resolution, near-blank and
+  strongly coloured images, and scores close to the threshold ("Borderline").
+- **Out-of-distribution detector** (`src/ood.py`, `scripts/fit_ood.py`):
+  Mahalanobis distance of the classifier's penultimate features from the
+  training distribution, threshold at the 99th percentile of held-out
+  in-distribution films. Measured (`outputs/fit_ood_log.txt`): it flags 1.3% of
+  in-distribution test films, and uniform noise, a colour gradient, stripes and
+  a black frame all land at distance 112-181 against a threshold of 62. It does
+  **not** detect site shift: 0% of the Pakistan and Montgomery films are flagged
+  (median distance 46.6 and 47.2 against 42.6 in-distribution). Treat it as a
+  "this is not a chest X-ray" guard. Site shift is what site calibration and
+  the drift monitor are for. Fit it with `python scripts/fit_ood.py`; without
+  `models/ood_stats.npz` the app simply omits the badge.
+
+Run everything from one process after building the frontend:
+
+```bash
+(cd frontend && npm install && npm run build)
+uvicorn backend.main:app --port 8000      # app + API at http://localhost:8000
+```
+
 ## Project layout
 
 ```
@@ -346,6 +448,10 @@ src/train.py                      # training loop, class-weighted loss, threshol
 src/eval_cross_source.py           # evaluates a trained classifier on an out-of-source holdout manifest
 src/gradcam.py                     # Grad-CAM overlay generation
 src/infer.py                        # single-image inference CLI
+src/quality.py, src/ood.py          # input-quality checks, feature-space OOD detector
+src/recalibrate.py                  # per-site threshold recalibration
+src/feedback_store.py, src/insights.py # reviewer-feedback log; learned threshold, drift, volume forecast
+backend/main.py, frontend/          # FastAPI + React app
 app/streamlit_app.py                 # interactive triage demo
 models/                               # best_model.pt + config.json, segmentation_model.pt + segmentation_config.json
 outputs/                               # training history, saved Grad-CAM overlays

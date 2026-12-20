@@ -214,8 +214,13 @@ def main():
         help="Disable lung-field-crop preprocessing (use plain border-crop + CLAHE only)",
     )
     parser.set_defaults(use_lung_crop=True)
+    parser.add_argument("--manifest", default=MANIFEST)
+    parser.add_argument("--ckpt-dir", default=str(CKPT_DIR), help="Where best_model.pt + config.json are written")
+    parser.add_argument("--out-dir", default=str(OUT_DIR), help="Where training_history.json is written")
     args = parser.parse_args()
 
+    Path(args.ckpt_dir).mkdir(parents=True, exist_ok=True)
+    Path(args.out_dir).mkdir(parents=True, exist_ok=True)
     train(
         epochs=args.epochs,
         batch_size=args.batch_size,
@@ -224,6 +229,9 @@ def main():
         target_sensitivity=args.target_sensitivity,
         num_workers=args.num_workers,
         use_lung_crop=args.use_lung_crop,
+        manifest=args.manifest,
+        ckpt_dir=Path(args.ckpt_dir),
+        out_dir=Path(args.out_dir),
     )
 
 
