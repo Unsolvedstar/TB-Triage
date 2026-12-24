@@ -14,8 +14,12 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from src.dataset import build_transforms
-from src.gradcam import denormalize, make_gradcam_overlay
+from torchvision import transforms as T
+
+from src.dataset import IMG_SIZE, build_transforms, preprocess_with_box
+from src.gradcam import compute_cam, denormalize, make_gradcam_overlay
+from src.image_io import load_film
+from src.lung_changes import has_lung_changes
 from src.lung_crop import load_segmentation_model
 from src.model import build_model
 from src.ood import extract_features, ood_score
@@ -39,7 +43,7 @@ def load_model_and_config(device):
     with open(config_path) as f:
         config = json.load(f)
     model = build_model(config["architecture"], pretrained=False)
-    model.load_state_dict(torch.load(ckpt_path, map_location=device))
+    model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
     model.to(device).eval()
     return model, config
 
@@ -52,10 +56,39 @@ def score_image(pil_image, model, device, seg_model=None, seg_config=None) -> fl
         return F.softmax(model(input_tensor), dim=1)[0][1].item()
 
 
-def run_triage(image_path: str, model, config, device, seg_model=None, seg_config=None, ood_stats=None):
+def analyze_image(pil_image, model, config, device, seg_model=None, seg_config=None, ood_stats=None,
+                  lung_check=None) -> dict:
+    """Everything the worklist needs from one film, in one pass:
+    TB probability, a TB-targeted Grad-CAM map over the model input, the box of
+    the original film that input covers, the OOD distance when a detector is
+    fitted, and the second check's answer (src/lung_changes.py) when there is one.
+    Uses the same preprocessing and transform as training/evaluation."""
+    preprocessed, box = preprocess_with_box(pil_image.convert("RGB"), seg_model, seg_config, device)
+    resized = T.Resize((IMG_SIZE, IMG_SIZE))(preprocessed)
+    input_tensor = build_transforms(train=False, cached=True)(resized).unsqueeze(0).to(device)
+
+    with torch.no_grad():
+        tb_prob = F.softmax(model(input_tensor), dim=1)[0][1].item()
+    result = {
+        "tb_probability": tb_prob,
+        "cam": compute_cam(model, config["architecture"], input_tensor, target_class=1),
+        "box": box,
+        "model_input": np.asarray(resized.convert("L")),
+    }
+    if ood_stats is not None or lung_check is not None:
+        with torch.no_grad():
+            feat = extract_features(model, config["architecture"], input_tensor).cpu().numpy()
+        if ood_stats is not None:
+            result.update(ood_score(feat, ood_stats))
+        if lung_check is not None:
+            result["lung_changes"] = has_lung_changes(feat, lung_check)
+    return result
+
+
+def run_triage(film: Image.Image, model, config, device, seg_model=None, seg_config=None, ood_stats=None):
+    """film: an opened film (src.image_io.load_film opens files)."""
     transform = build_transforms(train=False, seg_model=seg_model, seg_config=seg_config, device=device)
-    image = Image.open(image_path).convert("RGB")
-    input_tensor = transform(image).unsqueeze(0).to(device)
+    input_tensor = transform(film.convert("RGB")).unsqueeze(0).to(device)
 
     with torch.no_grad():
         logits = model(input_tensor)
@@ -98,7 +131,8 @@ def main():
         print("Warning: no segmentation model found, running without lung-crop preprocessing.")
         seg_model, seg_config = None, None
 
-    result, overlay = run_triage(args.image, model, config, device, seg_model=seg_model, seg_config=seg_config)
+    film = load_film(Path(args.image).read_bytes(), args.image).image
+    result, overlay = run_triage(film, model, config, device, seg_model=seg_model, seg_config=seg_config)
 
     print(json.dumps(result, indent=2))
 

@@ -1,0 +1,196 @@
+{
+  "internal_test": {
+    "n": 1484,
+    "n_tb": 199,
+    "n_not_tb": 1285,
+    "threshold": 0.7115519046783447,
+    "sensitivity": 0.6432160804020101,
+    "specificity": 0.9875486381322958,
+    "flagged_fraction": 0.09703504043126684,
+    "auc": 0.9214829008857517,
+    "operating_points": {
+      "sens_90": {
+        "threshold": 0.002266604918986559,
+        "sensitivity": 0.9045226130653267,
+        "specificity": 0.7136186770428016,
+        "flagged_fraction": 0.3692722371967655
+      },
+      "sens_95": {
+        "threshold": 0.00027091664378531277,
+        "sensitivity": 0.9547738693467337,
+        "specificity": 0.5595330739299611,
+        "flagged_fraction": 0.5094339622641509
+      }
+    },
+    "auc_ci95": [
+      0.8982835383141389,
+      0.9417658330563322
+    ],
+    "sensitivity_ci95": [
+      0.5829145728643216,
+      0.7085427135678392
+    ],
+    "specificity_ci95": [
+      0.9813035019455253,
+      0.9929961089494164
+    ],
+    "flag_rate_by_subgroup": {
+      "kaggle_belarus/tb": {
+        "n": 52,
+        "flag_rate": 0.9230769230769231
+      },
+      "kaggle_rsna/normal": {
+        "n": 445,
+        "flag_rate": 0.0
+      },
+      "kaggle_shenzhen/normal": {
+        "n": 67,
+        "flag_rate": 0.0
+      },
+      "kaggle_shenzhen/tb": {
+        "n": 48,
+        "flag_rate": 0.9375
+      },
+      "tbx11k/healthy": {
+        "n": 400,
+        "flag_rate": 0.005
+      },
+      "tbx11k/sick_but_no_tb": {
+        "n": 373,
+        "flag_rate": 0.03753351206434316
+      },
+      "tbx11k/tb": {
+        "n": 99,
+        "flag_rate": 0.35353535353535354
+      }
+    },
+    "auc_within_source": {
+      "kaggle_shenzhen": {
+        "n": 115,
+        "n_tb": 48,
+        "auc": 0.9993781094527363,
+        "auc_ci95": [
+          0.9968905472636816,
+          1.0
+        ]
+      },
+      "tbx11k": {
+        "n": 872,
+        "n_tb": 99,
+        "auc": 0.7796071974597202,
+        "auc_ci95": [
+          0.7238007500620695,
+          0.8300518117788493
+        ]
+      }
+    }
+  },
+  "montgomery": {
+    "n": 138,
+    "n_tb": 58,
+    "n_not_tb": 80,
+    "threshold": 0.7115519046783447,
+    "sensitivity": 0.13793103448275862,
+    "specificity": 1.0,
+    "flagged_fraction": 0.057971014492753624,
+    "auc": 0.8344827586206897,
+    "operating_points": {
+      "sens_90": {
+        "threshold": 0.0001317240676144138,
+        "sensitivity": 0.9137931034482759,
+        "specificity": 0.5625,
+        "flagged_fraction": 0.6376811594202898
+      },
+      "sens_95": {
+        "threshold": 7.09692631062353e-06,
+        "sensitivity": 0.9655172413793104,
+        "specificity": 0.275,
+        "flagged_fraction": 0.8260869565217391
+      }
+    },
+    "auc_ci95": [
+      0.7594450431034483,
+      0.8963415948275861
+    ],
+    "sensitivity_ci95": [
+      0.05172413793103448,
+      0.2413793103448276
+    ],
+    "specificity_ci95": [
+      1.0,
+      1.0
+    ]
+  },
+  "pakistan": {
+    "n": 3008,
+    "n_tb": 2494,
+    "n_not_tb": 514,
+    "threshold": 0.7115519046783447,
+    "sensitivity": 0.8712910986367282,
+    "specificity": 0.8949416342412452,
+    "flagged_fraction": 0.7403590425531915,
+    "auc": 0.9347242721051925,
+    "operating_points": {
+      "sens_90": {
+        "threshold": 0.5499462485313416,
+        "sensitivity": 0.9013632718524459,
+        "specificity": 0.8054474708171206,
+        "flagged_fraction": 0.7805851063829787
+      },
+      "sens_95": {
+        "threshold": 0.15133769810199738,
+        "sensitivity": 0.9506816359262229,
+        "specificity": 0.44357976653696496,
+        "flagged_fraction": 0.883311170212766
+      }
+    },
+    "auc_ci95": [
+      0.9257242479226409,
+      0.9430995283622328
+    ],
+    "sensitivity_ci95": [
+      0.8584603047313553,
+      0.8849338412189254
+    ],
+    "specificity_ci95": [
+      0.8657587548638133,
+      0.9202334630350194
+    ]
+  },
+  "india_dadb": {
+    "n": 278,
+    "n_tb": 125,
+    "n_not_tb": 153,
+    "threshold": 0.7115519046783447,
+    "sensitivity": 0.664,
+    "specificity": 0.9215686274509803,
+    "flagged_fraction": 0.34172661870503596,
+    "auc": 0.874875816993464,
+    "operating_points": {
+      "sens_90": {
+        "threshold": 0.039323799312114716,
+        "sensitivity": 0.904,
+        "specificity": 0.5882352941176471,
+        "flagged_fraction": 0.6330935251798561
+      },
+      "sens_95": {
+        "threshold": 0.00479161599650979,
+        "sensitivity": 0.952,
+        "specificity": 0.41830065359477125,
+        "flagged_fraction": 0.7482014388489209
+      }
+    },
+    "auc_ci95": [
+      0.8309464052287583,
+      0.9129437908496731
+    ],
+    "sensitivity_ci95": [
+      0.576,
+      0.744
+    ],
+    "specificity_ci95": [
+      0.8758169934640523,
+      0.9607843137254902
+    ]
+  }
+}

@@ -8,29 +8,71 @@ import torch
 import cv2
 from pytorch_grad_cam import GradCAM
 from pytorch_grad_cam.utils.image import show_cam_on_image
+from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
 
 from src.dataset import IMAGENET_MEAN, IMAGENET_STD
+from src.model import DENSENET_ARCHS
 
 
 def get_target_layer(model, architecture: str):
-    if architecture == "densenet121":
-        return model.features.denseblock4.denselayer16.conv2
+    # DenseNets: the final normalised feature map, i.e. all 1,024 channels the
+    # classifier pools. The last dense layer's conv (32 channels) was used before;
+    # on 197 TBX11K TB films with radiologist boxes, v2's peak hit a lesion 16% of
+    # the time on it (chance 20%) vs 51% on norm5 (scripts/research/heatmap_localization.py).
+    if architecture in DENSENET_ARCHS:
+        return model.features.norm5
     if architecture == "resnet18":
         return model.layer4[-1]
     raise ValueError(f"Unknown architecture: {architecture}")
 
 
-def make_gradcam_overlay(model, architecture: str, input_tensor: torch.Tensor, rgb_image: np.ndarray) -> np.ndarray:
+def compute_cam(model, architecture: str, input_tensor: torch.Tensor, target_class: int | None = None) -> np.ndarray:
+    """(H, W) Grad-CAM map in [0, 1]. target_class=None explains the highest-scoring
+    class; target_class=1 always explains the TB score, which is what a reviewer
+    wants to see on every film, flagged or not."""
+    target_layer = get_target_layer(model, architecture)
+    targets = None if target_class is None else [ClassifierOutputTarget(target_class)]
+    with GradCAM(model=model, target_layers=[target_layer]) as cam:
+        return cam(input_tensor=input_tensor, targets=targets)[0]
+
+
+def make_gradcam_overlay(model, architecture: str, input_tensor: torch.Tensor, rgb_image: np.ndarray,
+                         target_class: int | None = None) -> np.ndarray:
     """
     input_tensor: normalized (1, 3, H, W) tensor as fed to the model.
     rgb_image: (H, W, 3) float array in [0, 1], the *unnormalized* display image.
     Returns an (H, W, 3) uint8 heatmap-overlay image.
     """
-    target_layer = get_target_layer(model, architecture)
-    cam = GradCAM(model=model, target_layers=[target_layer])
-    grayscale_cam = cam(input_tensor=input_tensor, targets=None)[0]  # targets=None -> highest-scoring class
-    overlay = show_cam_on_image(rgb_image, grayscale_cam, use_rgb=True)
-    return overlay
+    grayscale_cam = compute_cam(model, architecture, input_tensor, target_class)
+    return show_cam_on_image(rgb_image, grayscale_cam, use_rgb=True)
+
+
+def cam_on_film(cam: np.ndarray, box, image_size) -> np.ndarray:
+    """(height, width) map in [0, 1]: a model-input-space CAM placed back on the full film.
+
+    cam: (h, w) map over the model input; box: (left, top, right, bottom) region of the
+    film that input covers; image_size: (width, height) of the film. Zero outside the box.
+    """
+    width, height = image_size
+    left, top, right, bottom = (int(round(v)) for v in box)
+    left, top = max(0, left), max(0, top)
+    right, bottom = min(width, right), min(height, bottom)
+    full = np.zeros((height, width), dtype=np.float32)
+    if right > left and bottom > top:
+        full[top:bottom, left:right] = np.clip(
+            cv2.resize(cam.astype(np.float32), (right - left, bottom - top), interpolation=cv2.INTER_CUBIC), 0, 1)
+    return full
+
+
+def heatmap_rgba(cam: np.ndarray, box, image_size) -> np.ndarray:
+    """Places a model-input-space CAM back onto the full film as an RGBA layer.
+
+    Weak activations are fully transparent so the film stays readable underneath.
+    """
+    full = cam_on_film(cam, box, image_size)
+    colored = cv2.applyColorMap((full * 255).astype(np.uint8), cv2.COLORMAP_TURBO)[..., ::-1]
+    alpha = (np.clip((full - 0.2) / 0.8, 0, 1) ** 0.7 * 230).astype(np.uint8)
+    return np.dstack([colored, alpha])
 
 
 def denormalize(tensor_chw: torch.Tensor) -> np.ndarray:

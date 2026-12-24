@@ -22,6 +22,12 @@ def test_small_blank_colour_image_triggers_all_warnings():
     assert any("coloured" in w for w in warnings)
 
 
+def test_films_below_training_resolution_are_flagged():
+    assert any("resolution" in w for w in assess_quality(_gray(size=384)))
+    assert any("resolution" in w for w in assess_quality(_gray(size=512).resize((512, 300))))
+    assert not any("resolution" in w for w in assess_quality(_gray(size=2048)))
+
+
 def test_blank_image_flagged_low_contrast():
     assert any("contrast" in w for w in assess_quality(Image.new("RGB", (512, 512), (128, 128, 128))))
 

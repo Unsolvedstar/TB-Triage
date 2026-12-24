@@ -6,7 +6,8 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/api': 'http://localhost:8000',
+      // changeOrigin off: the backend refuses changes from a page at another address than the one it is asked at
+      '/api': { target: process.env.API_URL ?? 'http://localhost:8000', changeOrigin: false },
     },
   },
 })

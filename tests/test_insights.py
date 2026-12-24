@@ -50,3 +50,14 @@ def test_forecast_uses_weekday_pattern():
     assert out["next_days"][0]["expected"] == 30
     assert out["next_days"][1]["expected"] == 10
     assert forecast_arrivals(scans[:5]) is None
+
+
+def test_drift_at_a_fixed_threshold_ignores_threshold_changes():
+    # Same score distribution throughout, but the threshold used at scoring time dropped halfway:
+    # the recorded flags jump, yet re-flagging at one threshold shows the films did not change.
+    scans = [{"ts": i, "probability": (i % 10) / 10, "flagged": (i % 10) / 10 >= (0.75 if i < 60 else 0.15)}
+             for i in range(120)]
+    assert detect_drift(scans)["status"] == "drift"
+    fixed = detect_drift(scans, threshold=0.5)
+    assert fixed["status"] == "stable"
+    assert fixed["recent_flag_rate"] == fixed["baseline_flag_rate"] == 0.5

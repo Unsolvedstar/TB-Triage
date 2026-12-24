@@ -9,7 +9,7 @@ export interface Forecast {
   backlogFilms: number;
   fifoWaitDays: number;
   flaggedWaitDays: number;
-  unflaggedWaitDays: number;
+  unflaggedWaitDays: number; // Infinity when priority films use every read
   overCapacity: boolean;
 }
 
@@ -38,7 +38,8 @@ export function forecastQueue({
 
   const spare = capacity - flaggedLoad;
   const unflaggedBacklog = Math.max(0, (unflaggedLoad - Math.max(0, spare)) * horizonDays);
-  const unflaggedWaitDays = unflaggedBacklog / Math.max(capacity - Math.min(flaggedLoad, capacity), 1e-9);
+  // When priority films use every read, routine films are never reached: report that as Infinity.
+  const unflaggedWaitDays = unflaggedBacklog === 0 ? 0 : spare <= 0 ? Infinity : unflaggedBacklog / spare;
 
   return {
     backlogFilms,

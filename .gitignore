@@ -1,9 +1,10 @@
+.venv/
+.env
 __pycache__/
 *.pyc
 .pytest_cache/
 .coverage
 htmlcov/
-outputs/_upload_*
 
 frontend/node_modules/
 frontend/dist/
@@ -15,6 +16,59 @@ models/*.pt
 # Third-party raw downloads (re-fetchable via scripts/)
 data/raw/pakistan/
 data/raw/pakistan_dl/
+data/raw/silicosis/
+data/raw/silicosis_dl/
+data/raw/covid_ar/
+data/raw/covidchest/
+data/raw/rsna_sample/
+data/raw/rsna_train/
 
 # Local reviewer-feedback log (scores + labels only)
-data/feedback.db
+data/feedback.db*
+models/**/*.pt
+models/ood_stats*.npz
+models/candidates/
+
+# Local worklist: case images, reviewer outcomes, site settings (patient data - never commit)
+# "db*" also covers the -journal and -wal files that SQLite keeps beside its database
+data/worklist.db*
+data/cases/
+data/settings.json
+tb_triage_worklist*.csv
+outputs/_upload*
+*.dcm
+*.dicom
+
+# Regenerable caches and logs
+data/cache/
+logs/
+
+# DA/DB external test set: DICOMs converted to PNG (scripts/prep_dadb_eval.py)
+data/processed/dadb_png/
+
+# This repository is public. Draft letters stay on this computer
+docs/data_requests/
+
+# Lists of single films and paths of this computer: the scripts make them again
+data/raw/*_dataset_path.json
+data/processed/manifest_v2.csv
+data/processed/dadb_eval_manifest.csv
+outputs/split_overlap.csv
+outputs/eval/*_probs.csv
+outputs/research/*_scores.csv
+outputs/research/*_films*.csv
+outputs/research/covid_pneumonia_check.csv
+outputs/research/lung_changes_check.csv
+outputs/research/other_lung_disease_trial.csv
+outputs/research/silicosis_check.csv
+outputs/research/silicosis_pilot_densenet224.csv
+outputs/research/silicosis_pilot_resnet512.csv
+
+# Figures that show films from other people's data sets
+outputs/research/heatmap_examples_*.png
+outputs/research/shortcut_stress.png
+
+# Features and progress logs
+outputs/research/*.npz
+outputs/download_*_log.txt
+outputs/fit_ood_v2.1*_log.txt

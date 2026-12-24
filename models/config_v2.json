@@ -1,0 +1,23 @@
+{
+  "architecture": "densenet121_cxr",
+  "triage_threshold": 0.24344938030120444,
+  "target_sensitivity": 0.95,
+  "test_auc": 0.9679604246915512,
+  "test_sensitivity_at_threshold": 0.9296482412060302,
+  "test_specificity_at_threshold": 0.8832684824902723,
+  "training": {
+    "method": "linear_probe",
+    "C": 0.03,
+    "scale_floor": 1.0,
+    "manifest": "data/processed/manifest_v2.csv",
+    "n_train": 10201,
+    "sources": {
+      "tbx11k": 6599,
+      "kaggle_rsna": 2172,
+      "shenzhen": 662,
+      "kaggle_shenzhen": 561,
+      "kaggle_belarus": 207
+    }
+  },
+  "version": "v2 \u00b7 CXR DenseNet-121 \u00b7 Dec 2026"
+}

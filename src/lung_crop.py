@@ -43,7 +43,7 @@ def load_segmentation_model(device=None, ckpt_dir=None):
 
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = build_segmentation_model(base_channels=config["base_channels"])
-    model.load_state_dict(torch.load(ckpt_path, map_location=device))
+    model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
     model.to(device).eval()
     return model, config
 

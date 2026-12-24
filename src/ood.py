@@ -20,13 +20,15 @@ import torch
 import torch.nn.functional as F
 from sklearn.covariance import LedoitWolf
 
+from src.model import DENSENET_ARCHS
+
 OOD_STATS_PATH = Path("models/ood_stats.npz")
 DEFAULT_PERCENTILE = 99.0
 
 
 def extract_features(model, architecture: str, input_tensor: torch.Tensor) -> torch.Tensor:
     """Globally pooled penultimate features, shape (N, D), without the classifier head."""
-    if architecture == "densenet121":
+    if architecture in DENSENET_ARCHS:
         x = F.relu(model.features(input_tensor))
         return F.adaptive_avg_pool2d(x, 1).flatten(1)
     if architecture == "resnet18":

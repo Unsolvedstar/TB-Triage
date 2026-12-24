@@ -41,7 +41,7 @@ def load_classifier(ckpt_dir: Path, best_model_name: str, config_name: str, devi
     with open(ckpt_dir / config_name) as f:
         config = json.load(f)
     model = build_model(config["architecture"], pretrained=False)
-    model.load_state_dict(torch.load(ckpt_dir / best_model_name, map_location=device))
+    model.load_state_dict(torch.load(ckpt_dir / best_model_name, map_location=device, weights_only=True))
     model.to(device).eval()
     return model, config
 

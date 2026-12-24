@@ -1,100 +1,108 @@
-export interface SiteCalibration {
+export type ThresholdSource = 'default' | 'learned' | 'site';
+
+export interface Calibration {
   threshold: number;
   sensitivity: number;
   specificity: number;
   n_tb: number;
   n_normal: number;
-  target_sensitivity: number;
+  target_sensitivity?: number;
+  calibrated_at?: number;
+  skipped?: number;
+}
+
+export interface ExternalSummary {
+  n: number;
+  auc: number | null;
+  auc_ci95: [number, number] | null;
 }
 
 export interface ModelInfo {
   architecture: string;
-  test_auc: number;
+  version: string;
+  test_auc: number | null;
   test_sensitivity_at_threshold: number;
   test_specificity_at_threshold: number;
   triage_threshold: number;
   target_sensitivity: number;
   lung_crop_enabled: boolean;
+  ood_enabled: boolean;
+  lung_check_enabled: boolean;
   active_threshold: number;
-  threshold_source: 'default' | 'learned' | 'site';
-  site_calibration: SiteCalibration | null;
-  learned_calibration: SiteCalibration | null;
+  threshold_source: ThresholdSource;
+  site_calibration: Calibration | null;
+  /** A site calibration made with a different model: kept for reference, not applied. */
+  stale_site_calibration?: (Calibration & { model_version?: string; calibrated_at?: number }) | null;
+  learned_calibration: Calibration | null;
+  external_validation: Record<string, ExternalSummary> | null;
 }
 
-export interface TriageResult {
+export type CaseStatus = 'queued' | 'processing' | 'done' | 'error';
+
+export interface Case {
+  id: number;
+  created_at: number;
   filename: string;
-  tb_probability: number;
+  source_format: string | null;
+  is_sample: boolean;
+  patient_id: string | null;
+  accession: string | null;
+  study_date: string | null;
+  view_position: string | null;
+  patient_sex: string | null;
+  patient_age: string | null;
+  width: number | null;
+  height: number | null;
+  status: CaseStatus;
+  error: string | null;
+  probability: number | null;
   threshold: number;
-  flagged_for_priority_review: boolean;
+  flagged: boolean;
   borderline: boolean;
   unfamiliar: boolean | null;
   ood_distance: number | null;
-  quality_warnings: string[];
-  site_calibrated: boolean;
-  threshold_source: 'default' | 'learned' | 'site';
-  scan_id: number | null;
-  original_image: string;
-  overlay_image: string;
+  /** Second check: the film does not look healthy. Null on films flagged as TB and films it has not seen. */
+  lung_changes: boolean | null;
+  warnings: string[];
+  model_version: string | null;
+  scored_at: number | null;
+  review_label: 0 | 1 | null;
+  review_note: string | null;
+  reviewer: string | null;
+  reviewed_at: number | null;
 }
 
-export interface DemoCase {
-  id: number;
-  label_name: string;
+export interface CaseList {
+  cases: Case[];
+  counts: Record<CaseStatus, number>;
+  threshold: number;
+  threshold_source: ThresholdSource;
 }
 
-async function unwrap<T>(res: Response): Promise<T> {
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `Request failed: ${res.status}`);
-  }
-  return res.json() as Promise<T>;
+export interface UploadResult {
+  created: Case[];
+  rejected: { filename: string; error: string }[];
 }
 
-export function fetchModelInfo(): Promise<ModelInfo> {
-  return fetch('/api/model-info').then(unwrap<ModelInfo>);
+export interface DayVolume {
+  date: string;
+  received: number;
+  flagged: number;
+  reviewed: number;
 }
 
-export function runTriage(files: File[], log = true): Promise<TriageResult[]> {
-  const form = new FormData();
-  for (const file of files) form.append('files', file);
-  return fetch(`/api/triage?log=${log}`, { method: 'POST', body: form }).then(unwrap<TriageResult[]>);
-}
-
-export function fetchDemoCases(): Promise<DemoCase[]> {
-  return fetch('/api/demo-cases').then(unwrap<DemoCase[]>);
-}
-
-export async function fetchDemoFiles(cases: DemoCase[]): Promise<File[]> {
-  return Promise.all(
-    cases.map(async (c, i) => {
-      const res = await fetch(`/api/demo-cases/${c.id}/image`);
-      if (!res.ok) throw new Error(`Could not load demo case ${c.id}`);
-      const blob = await res.blob();
-      // Filenames are deliberately neutral so the label is not shown to the viewer.
-      return new File([blob], `demo_case_${i + 1}.jpg`, { type: blob.type || 'image/jpeg' });
-    }),
-  );
-}
-
-export function recalibrate(
-  tbFiles: File[],
-  normalFiles: File[],
-  targetSensitivity: number,
-): Promise<SiteCalibration> {
-  const form = new FormData();
-  for (const f of tbFiles) form.append('tb_files', f);
-  for (const f of normalFiles) form.append('normal_files', f);
-  form.append('target_sensitivity', String(targetSensitivity));
-  return fetch('/api/recalibrate', { method: 'POST', body: form }).then(unwrap<SiteCalibration>);
-}
-
-export function resetRecalibration(): Promise<void> {
-  return fetch('/api/recalibrate', { method: 'DELETE' }).then(() => undefined);
+export interface HistogramBin {
+  lo: number;
+  hi: number;
+  tb: number;
+  not_tb: number;
+  unreviewed: number;
 }
 
 export interface Insights {
   n_scans: number;
-  threshold_source: 'default' | 'learned' | 'site';
+  threshold_source: ThresholdSource | null;
+  threshold?: number;
   agreement: { n_labeled: number; sensitivity: number | null; specificity: number | null } | null;
   drift: {
     status: 'insufficient_data' | 'stable' | 'drift';
@@ -107,18 +115,99 @@ export interface Insights {
     next_days: { date: string; expected: number }[];
   } | null;
   labels_needed_to_learn: number;
+  labeled: { tb: number; not_tb: number };
+  daily_volume: DayVolume[];
+  score_histogram: HistogramBin[];
+  turnaround: {
+    median_hours_flagged: number | null;
+    median_hours_unflagged: number | null;
+    n_reviewed_flagged: number;
+    n_reviewed_unflagged: number;
+    waiting_flagged: number;
+    waiting_unflagged: number;
+  } | null;
 }
 
-export function fetchInsights(): Promise<Insights> {
-  return fetch('/api/insights').then(unwrap<Insights>);
+export interface EvalReport {
+  n: number;
+  n_tb: number;
+  n_not_tb: number;
+  threshold: number;
+  sensitivity: number;
+  specificity: number;
+  flagged_fraction: number;
+  auc?: number;
+  auc_ci95?: [number, number];
+  sensitivity_ci95?: [number, number];
+  specificity_ci95?: [number, number];
+  operating_points?: Record<string, { threshold: number; sensitivity: number; specificity: number; flagged_fraction: number }>;
+  flag_rate_by_subgroup?: Record<string, { n: number; flag_rate: number }>;
+  auc_within_source?: Record<string, { n: number; n_tb: number; auc: number; auc_ci95: [number, number] }>;
 }
 
-export function submitFeedback(scanId: number, label: 0 | 1): Promise<void> {
-  return fetch('/api/feedback', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scan_id: scanId, label }),
-  }).then(async (res) => {
-    if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail ?? 'Could not save feedback');
-  });
+export interface ModelCard {
+  config: Record<string, unknown> & {
+    architecture: string;
+    version?: string;
+    training?: { method?: string; sources?: Record<string, number>; n_train?: number; lowres_copies?: { per_class: number; side_px: number }; [k: string]: unknown };
+  };
+  evaluation: Record<string, EvalReport> | null;
+  previous: { version: string; evaluation: Record<string, EvalReport> } | null;
+  lung_check: LungCheck | null;
 }
+
+/** The second check, "lung changes" or not, and how it did beside the TB model on films neither learned from. */
+export interface LungCheck {
+  tb_model: string;
+  trained_on: { tb_set: number; lowres_copies: number; sharpened_copies: number; rsna: number };
+  results: { group: string; films: number; flagged: number; labelled: number }[];
+}
+
+async function unwrap<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    const detail = body?.detail;
+    throw new Error(typeof detail === 'string' ? detail : `Request failed (${res.status})`);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json() as Promise<T>;
+}
+
+const json = (body: unknown): RequestInit => ({
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export const api = {
+  health: () => fetch('/api/health').then(unwrap<{ model_loaded: boolean; error: string | null }>),
+  modelInfo: () => fetch('/api/model-info').then(unwrap<ModelInfo>),
+  modelCard: () => fetch('/api/model-card').then(unwrap<ModelCard>),
+  cases: () => fetch('/api/cases').then(unwrap<CaseList>),
+  insights: () => fetch('/api/insights').then(unwrap<Insights>),
+
+  upload(files: File[]): Promise<UploadResult> {
+    const form = new FormData();
+    for (const f of files) form.append('files', f, f.name);
+    return fetch('/api/cases', { method: 'POST', body: form }).then(unwrap<UploadResult>);
+  },
+  loadSamples: () => fetch('/api/cases/samples', { method: 'POST' }).then(unwrap<UploadResult>),
+  deleteSamples: () => fetch('/api/cases/samples', { method: 'DELETE' }).then(unwrap<{ deleted: number }>),
+  rescoreAll: () => fetch('/api/cases/rescore', { method: 'POST' }).then(unwrap<{ requeued: number }>),
+  deleteCase: (id: number) => fetch(`/api/cases/${id}`, { method: 'DELETE' }).then(unwrap<void>),
+  review: (id: number, label: 0 | 1 | null, note: string | null, reviewer: string | null) =>
+    fetch(`/api/cases/${id}/review`, { method: 'PUT', ...json({ label, note, reviewer }) }).then(unwrap<Case>),
+
+  recalibrate(tb: File[], normal: File[], targetSensitivity: number): Promise<Calibration> {
+    const form = new FormData();
+    for (const f of tb) form.append('tb_files', f);
+    for (const f of normal) form.append('normal_files', f);
+    form.append('target_sensitivity', String(targetSensitivity));
+    return fetch('/api/recalibrate', { method: 'POST', body: form }).then(unwrap<Calibration>);
+  },
+  resetCalibration: () => fetch('/api/recalibrate', { method: 'DELETE' }).then(unwrap<void>),
+};
+
+export const imageUrl = (c: Case, kind: 'original' | 'heatmap' | 'model_input') =>
+  `/api/cases/${c.id}/image/${kind}?v=${c.scored_at ?? c.created_at}`;
+
+export const exportUrl = '/api/cases/export.csv';

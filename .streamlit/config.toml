@@ -1,0 +1,6 @@
+# The demo has no login, so only this computer can open it. Streamlit would otherwise serve the whole network.
+[server]
+address = "localhost"
+
+[browser]
+gatherUsageStats = false

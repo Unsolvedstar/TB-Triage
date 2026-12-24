@@ -1,12 +1,23 @@
-torch==2.4.1
-torchvision==0.19.1
+# Python 3.11 or newer: Pillow no longer fixes security problems for older versions.
+# ">=" is the oldest version without known vulnerabilities (pip-audit, 23 December 2026).
+torch>=2.13
+torchvision>=0.28
 numpy
-pandas
+pandas<3  # the scripts are written for pandas 2
 scikit-learn
-pillow
+pillow>=13
 opencv-python-headless
 matplotlib
 grad-cam
 streamlit
 kagglehub
 tqdm
+pydicom
+# training only: chest-X-ray pretrained DenseNet backbone (not needed to serve a trained checkpoint)
+torchxrayvision
+# not used directly; the packages above bring them in
+certifi>=2026.10.18
+filelock>=4.3
+fsspec>=2026.6
+setuptools>=84.1
+urllib3>=2.8

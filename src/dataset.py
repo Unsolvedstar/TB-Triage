@@ -10,7 +10,7 @@ from PIL import Image
 from torch.utils.data import Dataset
 from torchvision import transforms
 
-from src.lung_crop import crop_to_lung_field
+from src.lung_crop import predict_lung_bbox
 
 IMG_SIZE = 224
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
@@ -27,9 +27,16 @@ IMAGENET_STD = [0.229, 0.224, 0.225]
 BORDER_CROP_FRACTION = 0.06
 
 
-def _preprocess(pil_image: Image.Image, seg_model=None, seg_config=None, device=None) -> Image.Image:
+def preprocess_with_box(pil_image: Image.Image, seg_model=None, seg_config=None, device=None):
+    """Lung crop -> border crop -> CLAHE. Also returns the (left, top, right, bottom)
+    box of the original image that the output covers, so a heatmap computed on the
+    model input can be drawn back onto the full film."""
+    left, top = 0, 0
     if seg_model is not None:
-        pil_image = crop_to_lung_field(pil_image, seg_model, seg_config, device=device)
+        bbox = predict_lung_bbox(pil_image, seg_model, seg_config, device=device)
+        if bbox is not None:
+            pil_image = pil_image.crop(bbox)
+            left, top = bbox[0], bbox[1]
 
     img = np.array(pil_image.convert("L"))
     h, w = img.shape
@@ -39,7 +46,12 @@ def _preprocess(pil_image: Image.Image, seg_model=None, seg_config=None, device=
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
     img = clahe.apply(img)
 
-    return Image.fromarray(img).convert("RGB")
+    box = (left + dx, top + dy, left + w - dx, top + h - dy)
+    return Image.fromarray(img).convert("RGB"), box
+
+
+def _preprocess(pil_image: Image.Image, seg_model=None, seg_config=None, device=None) -> Image.Image:
+    return preprocess_with_box(pil_image, seg_model, seg_config, device)[0]
 
 
 class _Preprocessor:
@@ -73,12 +85,17 @@ class _RandomGamma:
         return img
 
 
-def build_transforms(train: bool, seg_model=None, seg_config=None, device=None) -> transforms.Compose:
-    preprocess = _Preprocessor(seg_model=seg_model, seg_config=seg_config, device=device)
+def build_transforms(train: bool, seg_model=None, seg_config=None, device=None,
+                     cached: bool = False) -> transforms.Compose:
+    """cached=True: input is already preprocessed and resized (src/preprocess_cache.py),
+    so only the steps after resizing are applied."""
+    head = [] if cached else [
+        _Preprocessor(seg_model=seg_model, seg_config=seg_config, device=device),
+        transforms.Resize((IMG_SIZE, IMG_SIZE)),
+    ]
     if train:
         return transforms.Compose([
-            preprocess,
-            transforms.Resize((IMG_SIZE, IMG_SIZE)),
+            *head,
             transforms.RandomHorizontalFlip(p=0.5),
             transforms.RandomRotation(degrees=10),
             transforms.ColorJitter(brightness=0.25, contrast=0.25),
@@ -89,8 +106,7 @@ def build_transforms(train: bool, seg_model=None, seg_config=None, device=None) 
             transforms.RandomErasing(p=0.25, scale=(0.02, 0.1)),
         ])
     return transforms.Compose([
-        preprocess,
-        transforms.Resize((IMG_SIZE, IMG_SIZE)),
+        *head,
         transforms.ToTensor(),
         transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
     ])
@@ -100,20 +116,35 @@ class TBChestXrayDataset(Dataset):
     """Reads (filepath, label, split) rows from the manifest CSV built by
     scripts/prep_data.py and serves (image_tensor, label) pairs."""
 
-    def __init__(self, manifest_path: str, split: str, transform=None, seg_model=None, seg_config=None, device=None):
+    def __init__(self, manifest_path: str, split: str, transform=None, seg_model=None, seg_config=None, device=None,
+                 cache_dir=None, augment=None):
+        """cache_dir: read preprocessed images built by src/preprocess_cache.py instead of
+        running segmentation + CLAHE on every load. augment defaults to split == "train"."""
         df = pd.read_csv(manifest_path)
         self.df = df[df["split"] == split].reset_index(drop=True)
+        self.cache_dir = Path(cache_dir) if cache_dir is not None else None
         self.transform = transform or build_transforms(
-            train=(split == "train"), seg_model=seg_model, seg_config=seg_config, device=device
+            train=(split == "train") if augment is None else augment,
+            seg_model=seg_model, seg_config=seg_config, device=device, cached=self.cache_dir is not None,
         )
 
     def __len__(self):
         return len(self.df)
 
+    def _load(self, filepath) -> Image.Image:
+        if self.cache_dir is not None:
+            from src.preprocess_cache import cache_path
+
+            cached = cache_path(filepath, self.cache_dir)
+            if not cached.exists():
+                raise FileNotFoundError(f"{filepath} is not in the preprocessing cache {self.cache_dir}; "
+                                        "build it with `python -m src.preprocess_cache`.")
+            return Image.open(cached).convert("RGB")
+        return Image.open(filepath).convert("RGB")
+
     def __getitem__(self, idx):
         row = self.df.iloc[idx]
-        image = Image.open(row["filepath"]).convert("RGB")
-        image = self.transform(image)
+        image = self.transform(self._load(row["filepath"]))
         label = torch.tensor(row["label"], dtype=torch.long)
         return image, label
 

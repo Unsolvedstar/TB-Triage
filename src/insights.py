@@ -46,9 +46,17 @@ def feedback_agreement(labeled, threshold: float) -> dict | None:
     }
 
 
-def detect_drift(scans, window: int = DRIFT_WINDOW) -> dict:
-    """Compare the flag rate of the latest `window` scans with the `window` scans before them."""
-    flags = [s["flagged"] for s in scans]
+def detect_drift(scans, window: int = DRIFT_WINDOW, threshold: float | None = None) -> dict:
+    """Compare the flag rate of the latest `window` scans with the `window` scans before them.
+
+    With `threshold`, both windows are re-flagged at that one threshold from their stored
+    probabilities, so a threshold change (learning, site calibration) is not mistaken for drift
+    in the incoming films. Without it, each scan's flag as recorded when it was scored is used.
+    """
+    if threshold is None:
+        flags = [bool(s["flagged"]) for s in scans]
+    else:
+        flags = [s["probability"] >= threshold for s in scans]
     recent, baseline = flags[-window:], flags[-2 * window:-window]
     if len(recent) < DRIFT_MIN_PER_WINDOW or len(baseline) < DRIFT_MIN_PER_WINDOW:
         return {"status": "insufficient_data", "recent_flag_rate": None, "baseline_flag_rate": None}
@@ -86,4 +94,68 @@ def forecast_arrivals(scans, horizon_days: int = 7, today: datetime | None = Non
         "history_days": len(per_day),
         "mean_per_day": overall,
         "next_days": days,
+    }
+
+
+def daily_volume(cases, days: int = 30, today: datetime | None = None) -> list[dict]:
+    """Per-day counts over the last `days` days: films received, flagged when scored, reviewed."""
+    end = (today or datetime.now()).date()
+    start = end - timedelta(days=days - 1)
+    rows = {start + timedelta(days=i): {"received": 0, "flagged": 0, "reviewed": 0} for i in range(days)}
+    for c in cases:
+        d = datetime.fromtimestamp(c["created_at"]).date()
+        if d in rows:
+            rows[d]["received"] += 1
+            rows[d]["flagged"] += int(bool(c.get("flagged_at_scoring")))
+        if c.get("reviewed_at"):
+            r = datetime.fromtimestamp(c["reviewed_at"]).date()
+            if r in rows:
+                rows[r]["reviewed"] += 1
+    return [{"date": d.isoformat(), **v} for d, v in rows.items()]
+
+
+def score_histogram(cases, bins: int = 20) -> list[dict]:
+    """TB-probability histogram of scored films, split by reviewer outcome."""
+    out = [{"lo": i / bins, "hi": (i + 1) / bins, "tb": 0, "not_tb": 0, "unreviewed": 0} for i in range(bins)]
+    for c in cases:
+        p = c.get("probability")
+        if c.get("status") != "done" or p is None:
+            continue
+        b = out[min(int(p * bins), bins - 1)]
+        key = {1: "tb", 0: "not_tb"}.get(c.get("review_label"), "unreviewed")
+        b[key] += 1
+    return out
+
+
+def _median(values):
+    values = sorted(values)
+    if not values:
+        return None
+    mid = len(values) // 2
+    return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+
+
+def review_turnaround(cases, threshold: float) -> dict:
+    """Median hours from upload to review for flagged vs unflagged films, and how many
+    flagged films are still waiting. This is the number triage is meant to move."""
+    flagged, unflagged, waiting_flagged, waiting_other = [], [], 0, 0
+    for c in cases:
+        p = c.get("probability")
+        if c.get("status") != "done" or p is None:
+            continue
+        is_flagged = p >= threshold
+        if c.get("reviewed_at"):
+            hours = (c["reviewed_at"] - c["created_at"]) / 3600
+            (flagged if is_flagged else unflagged).append(hours)
+        elif is_flagged:
+            waiting_flagged += 1
+        else:
+            waiting_other += 1
+    return {
+        "median_hours_flagged": _median(flagged),
+        "median_hours_unflagged": _median(unflagged),
+        "n_reviewed_flagged": len(flagged),
+        "n_reviewed_unflagged": len(unflagged),
+        "waiting_flagged": waiting_flagged,
+        "waiting_unflagged": waiting_other,
     }

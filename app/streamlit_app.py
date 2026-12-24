@@ -18,8 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pandas as pd
 import streamlit as st
 import torch
-from PIL import Image, UnidentifiedImageError
 
+from src.image_io import UnreadableImage, load_film
 from src.infer import load_model_and_config, run_triage
 from src.lung_crop import load_segmentation_model
 
@@ -80,27 +80,20 @@ if not uploaded_files:
 batch_key = tuple((f.name, f.size) for f in uploaded_files)
 
 if st.session_state.get("_batch_key") != batch_key:
-    upload_dir = Path("outputs") / "_uploads"
-    upload_dir.mkdir(parents=True, exist_ok=True)
-
     rows = []
     progress = st.progress(0.0, text="Scoring...")
     for i, uploaded in enumerate(uploaded_files):
-        tmp_path = upload_dir / uploaded.name
-        with open(tmp_path, "wb") as f:
-            f.write(uploaded.getbuffer())
-
+        # Films stay in memory: a file name from outside must never become a path on this computer.
         try:
-            result, overlay = run_triage(
-                str(tmp_path), model, config, device, seg_model=seg_model, seg_config=seg_config
-            )
-        except UnidentifiedImageError:
-            st.warning(f"Skipped **{uploaded.name}** — not a readable image file.")
+            film = load_film(uploaded.getvalue(), uploaded.name).image
+        except UnreadableImage as e:
+            st.warning(f"Skipped **{uploaded.name}** — {e}")
             continue
+        result, overlay = run_triage(film, model, config, device, seg_model=seg_model, seg_config=seg_config)
 
         rows.append({
             "filename": uploaded.name,
-            "path": str(tmp_path),
+            "upload": uploaded,
             "tb_probability": result["tb_probability"],
             "flagged": result["flagged_for_priority_review"],
             "overlay": overlay,
@@ -137,7 +130,7 @@ selection = st.dataframe(
         "flagged": st.column_config.CheckboxColumn("Flagged"),
     },
     hide_index=True,
-    use_container_width=True,
+    width="stretch",
     on_select="rerun",
     selection_mode="single-row",
 )
@@ -151,9 +144,9 @@ st.markdown(f"### Case detail: `{case['filename']}`")
 
 col1, col2 = st.columns(2)
 with col1:
-    st.image(Image.open(case["path"]), caption="Original", use_container_width=True)
+    st.image(load_film(case["upload"].getvalue(), case["filename"]).image, caption="Original", width="stretch")
 with col2:
-    st.image(case["overlay"], caption="Grad-CAM (model attention)", use_container_width=True)
+    st.image(case["overlay"], caption="Grad-CAM (model attention)", width="stretch")
 
 prob_pct = case["tb_probability"] * 100
 if case["flagged"]:

@@ -1,0 +1,12 @@
+Saved models/ood_stats.npz (threshold=47.77)
+in-distribution test: {'n': 400, 'flagged_fraction': 0.0175, 'median_distance': 21.884442042434216}
+pakistan: {'n': 400, 'flagged_fraction': 0.0925, 'median_distance': 32.05719734293086}
+montgomery: {'n': 138, 'flagged_fraction': 0.021739130434782608, 'median_distance': 27.454312654326706}
+threshold 47.8
+uniform noise    distance  2681.7  unfamiliar=True  TB score 0.000
+colour gradient  distance   149.1  unfamiliar=True  TB score 0.017
+stripes          distance   675.0  unfamiliar=True  TB score 1.000
+black frame      distance   117.1  unfamiliar=True  TB score 0.178
+test film 1      distance    22.1  unfamiliar=False  TB score 0.040
+test film 2      distance    26.9  unfamiliar=False  TB score 0.003
+test film 3      distance    20.0  unfamiliar=False  TB score 0.002

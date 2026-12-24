@@ -1,0 +1,15 @@
+10201 training films vs 6206 evaluation films
+Best match against the training split (NCC of lung-crop thumbnails); flagged at >= 0.92
+       set          source  films  median   p99   max  flagged
+montgomery      montgomery    138   0.870 0.909 0.915        0
+  pakistan        pakistan   3008   0.736 0.844 0.881        0
+      test  kaggle_belarus     55   0.787 0.972 1.000        3
+      test     kaggle_rsna    456   0.861 0.966 1.000       11
+      test kaggle_shenzhen    119   0.846 0.993 1.000        4
+      test          tbx11k    900   0.861 1.000 1.000       28
+       val  kaggle_belarus     44   0.798 0.887 0.891        0
+       val     kaggle_rsna    466   0.861 0.958 1.000       13
+       val kaggle_shenzhen    120   0.833 0.990 1.000        3
+       val          tbx11k    900   0.859 1.000 1.000       25
+
+87 possible duplicates written to outputs/split_overlap.csv
