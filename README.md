@@ -301,8 +301,9 @@ not on GitHub; the scripts make them again.
 - **Shortcut check:** v2's TBX11K accuracy survives matching on those corners.
 - **Local adaptation:** with v2, a local correction beats a threshold-only re-tune
   once a site has about 20 confirmed films per class. With v3 the re-tune the app
-  does already leaves 19% false alarms at Montgomery and in New Delhi, against 62% and
-  81% with v2.1 (experiment 4).
+  does already leaves 18% false alarms at Montgomery and 19% in New Delhi, against 62%
+  and 81% with v2.1. At Montgomery v3's default cut-off does better still, with 4%
+  (experiment 4).
 - **A third external site (DA/DB, New Delhi) reversed the v1/v2 ranking.** v1
   scores 0.875 and v2.1 0.692; v3 scores 0.950. The v2.x scores track sharpness
   there, but softening the films does not lower them (experiment 7).
@@ -550,12 +551,15 @@ per k.
   classes. The figure (`site_adaptation.png`) carries this caveat.
 - **The app does not do (b) yet**; it only re-tunes the threshold.
 - **v2.1 needs more than a new threshold too.** With its stored scores and the
-  app's own re-tuning on 20 films per class (2,000 draws), it catches 91% of TB at both
-  hospitals, but flags 62% and 81% of the other films.
+  app's own re-tuning on 20 films per class (200,000 draws), it catches 91% of TB at
+  both hospitals, but flags 62% and 81% of the other films.
 - **With v3 (experiment 11) a new threshold goes much further.** The same re-tuning
-  catches 91% of TB at both hospitals and flags 19% of the other films at both. How
-  much TB it catches still depends on which 20 films were confirmed: the middle 90% of
-  draws span 79% to 100%.
+  catches 91% of TB at both hospitals and flags 18% of the other films at Montgomery
+  and 19% in New Delhi. How much TB it catches still depends on which 20 films were
+  confirmed: the middle 90% of draws span 76% to 100% at Montgomery and 78% to 99% in
+  New Delhi.
+- **Re-tuning does not pay everywhere.** At Montgomery v3's default cut-off already
+  catches the same 91% and flags only 4% of the other films.
 
 ### 5. Can the probe unlearn "blurry = TB"? (`source_mix_probe.py`, `linear_probe.py --lowres-copies`)
 
@@ -842,7 +846,7 @@ threshold is 0.149). The "unfamiliar film" warning fires on 4 of the 80.
 **v3 has the same problem.** It flags 66 of the 80 (83%, 73-89%), 27 of the 39 with
 another dust disease, 4 of the 10 clear ones and all 8 with silicosis and TB. At
 cut-offs where both models find 90% of the TB at Montgomery and New Delhi, it flags
-72% of the silicosis films and v2.1 92%. That is better, but in miners a flag still
+69% of the silicosis films and v2.1 91%. That is better, but in miners a flag still
 does not tell TB from silicosis.
 
 **Trial detector.** Logistic regression on frozen features, silicosis against
