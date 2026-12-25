@@ -1,27 +1,30 @@
 {
-  "architecture": "densenet121_cxr",
-  "triage_threshold": 0.14887487503307492,
+  "architecture": "rad_dino",
+  "triage_threshold": 0.18055161063720973,
   "target_sensitivity": 0.95,
-  "test_auc": 0.9655202080441116,
-  "test_sensitivity_at_threshold": 0.949748743718593,
-  "test_specificity_at_threshold": 0.8669260700389105,
   "training": {
-    "method": "linear_probe",
-    "C": 0.1,
-    "scale_floor": 1.0,
-    "manifest": "data/processed/manifest_v2.csv",
-    "n_train": 10201,
-    "lowres_copies": {
-      "per_class": 1000,
-      "side_px": 256
-    },
+    "method": "part_probe",
+    "directions": 96,
+    "l2": 0.01,
+    "val_auc": 0.9631037359784926,
+    "manifest": "data/processed/manifest_v3.csv",
+    "n_train": 13196,
+    "cut_off_from_unseen": [
+      "kaggle_shenzhen",
+      "shenzhen",
+      "tbx11k"
+    ],
     "sources": {
       "tbx11k": 6599,
+      "rsna": 2995,
       "kaggle_rsna": 2172,
       "shenzhen": 662,
       "kaggle_shenzhen": 561,
       "kaggle_belarus": 207
     }
   },
-  "version": "v2.1 \u00b7 CXR DenseNet-121, resolution-robust \u00b7 Dec 2026"
+  "version": "v3 \u00b7 RAD-DINO, part by part \u00b7 Dec 2026",
+  "test_auc": 0.9648475842246251,
+  "test_sensitivity_at_threshold": 0.9396984924623115,
+  "test_specificity_at_threshold": 0.7914396887159533
 }

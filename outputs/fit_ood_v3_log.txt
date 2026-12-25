@@ -1,0 +1,21 @@
+2000 films, 0 to do
+400 films, 0 to do
+Saved models/ood_stats.npz (threshold=50.23)
+400 films, 0 to do
+in-distribution test: {'n': 400, 'flagged_fraction': 0.0075, 'median_distance': 32.7579841995337}
+400 films, 0 to do
+pakistan: {'n': 400, 'flagged_fraction': 0.0525, 'median_distance': 39.94352844250042}
+138 films, 0 to do
+montgomery: {'n': 138, 'flagged_fraction': 0.028985507246376812, 'median_distance': 37.09451553773718}
+278 films, 0 to do
+india_dadb: {'n': 278, 'flagged_fraction': 0.007194244604316547, 'median_distance': 35.34669729540687}
+threshold 50.2
+uniform noise                    distance    90.9  unfamiliar=True  TB score 0.007
+colour gradient                  distance   119.6  unfamiliar=True  TB score 0.009
+stripes                          distance   172.6  unfamiliar=True  TB score 0.004
+black frame                      distance   176.8  unfamiliar=True  TB score 0.012
+flat grey                        distance   174.5  unfamiliar=True  TB score 0.215
+white                            distance   160.6  unfamiliar=True  TB score 0.254
+test film 1 (normal)             distance    37.7  unfamiliar=False  TB score 0.163
+test film 2 (normal)             distance    35.7  unfamiliar=False  TB score 0.044
+test film 3 (sick_but_no_tb)     distance    39.2  unfamiliar=False  TB score 0.033

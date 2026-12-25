@@ -1,6 +1,6 @@
 """
 Single-image triage inference: loads the trained model + tuned threshold,
-scores an X-ray, and writes a Grad-CAM overlay next to it.
+scores an X-ray, and writes the film with its heatmap next to it.
 
 Usage:
     python -m src.infer --image path/to/xray.png
@@ -14,10 +14,8 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from torchvision import transforms as T
-
-from src.dataset import IMG_SIZE, build_transforms, preprocess_with_box
-from src.gradcam import compute_cam, denormalize, make_gradcam_overlay
+from src.dataset import build_transforms, film_format, preprocess_with_box, resize_film
+from src.gradcam import compute_cam, denormalize, make_gradcam_overlay, part_heatmap
 from src.image_io import load_film
 from src.lung_changes import has_lung_changes
 from src.lung_crop import load_segmentation_model
@@ -48,36 +46,32 @@ def load_model_and_config(device):
     return model, config
 
 
-def score_image(pil_image, model, device, seg_model=None, seg_config=None) -> float:
-    """TB probability only (no Grad-CAM); used for batch recalibration."""
-    transform = build_transforms(train=False, seg_model=seg_model, seg_config=seg_config, device=device)
-    input_tensor = transform(pil_image.convert("RGB")).unsqueeze(0).to(device)
-    with torch.no_grad():
-        return F.softmax(model(input_tensor), dim=1)[0][1].item()
-
-
 def analyze_image(pil_image, model, config, device, seg_model=None, seg_config=None, ood_stats=None,
                   lung_check=None) -> dict:
     """Everything the worklist needs from one film, in one pass:
-    TB probability, a TB-targeted Grad-CAM map over the model input, the box of
+    TB probability, a heatmap of the TB signs over the model input, the box of
     the original film that input covers, the OOD distance when a detector is
     fitted, and the second check's answer (src/lung_changes.py) when there is one.
     Uses the same preprocessing and transform as training/evaluation."""
-    preprocessed, box = preprocess_with_box(pil_image.convert("RGB"), seg_model, seg_config, device)
-    resized = T.Resize((IMG_SIZE, IMG_SIZE))(preprocessed)
-    input_tensor = build_transforms(train=False, cached=True)(resized).unsqueeze(0).to(device)
+    architecture = config["architecture"]
+    fmt = film_format(architecture)
+    preprocessed, box = preprocess_with_box(pil_image.convert("RGB"), seg_model, seg_config, device, fmt.clahe)
+    resized = resize_film(preprocessed, fmt.size, fmt)
+    input_tensor = build_transforms(train=False, cached=True, fmt=fmt)(resized).unsqueeze(0).to(device)
 
-    with torch.no_grad():
-        tb_prob = F.softmax(model(input_tensor), dim=1)[0][1].item()
-    result = {
-        "tb_probability": tb_prob,
-        "cam": compute_cam(model, config["architecture"], input_tensor, target_class=1),
-        "box": box,
-        "model_input": np.asarray(resized.convert("L")),
-    }
-    if ood_stats is not None or lung_check is not None:
+    wants_features = ood_stats is not None or lung_check is not None
+    if architecture == "rad_dino":  # one pass gives everything
         with torch.no_grad():
-            feat = extract_features(model, config["architecture"], input_tensor).cpu().numpy()
+            log_odds, parts, feat = model.read(input_tensor)
+        tb_prob, cam = torch.sigmoid(log_odds)[0].item(), part_heatmap(model, parts, fmt.size)
+    else:
+        with torch.no_grad():
+            tb_prob = F.softmax(model(input_tensor), dim=1)[0][1].item()
+            feat = extract_features(model, architecture, input_tensor) if wants_features else None
+        cam = compute_cam(model, architecture, input_tensor, target_class=1)
+    result = {"tb_probability": tb_prob, "cam": cam, "box": box, "model_input": np.asarray(resized.convert("L"))}
+    if wants_features:
+        feat = feat.cpu().numpy()
         if ood_stats is not None:
             result.update(ood_score(feat, ood_stats))
         if lung_check is not None:
@@ -87,7 +81,8 @@ def analyze_image(pil_image, model, config, device, seg_model=None, seg_config=N
 
 def run_triage(film: Image.Image, model, config, device, seg_model=None, seg_config=None, ood_stats=None):
     """film: an opened film (src.image_io.load_film opens files)."""
-    transform = build_transforms(train=False, seg_model=seg_model, seg_config=seg_config, device=device)
+    transform = build_transforms(train=False, seg_model=seg_model, seg_config=seg_config, device=device,
+                                 fmt=film_format(config["architecture"]))
     input_tensor = transform(film.convert("RGB")).unsqueeze(0).to(device)
 
     with torch.no_grad():
@@ -116,7 +111,7 @@ def run_triage(film: Image.Image, model, config, device, seg_model=None, seg_con
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", type=str, required=True)
-    parser.add_argument("--out", type=str, default=None, help="Path to save Grad-CAM overlay PNG")
+    parser.add_argument("--out", type=str, default=None, help="where to save the film with its heatmap (PNG)")
     args = parser.parse_args()
 
     if not Path(args.image).exists():
@@ -136,9 +131,9 @@ def main():
 
     print(json.dumps(result, indent=2))
 
-    out_path = args.out or str(Path(args.image).with_suffix("")) + "_gradcam.png"
+    out_path = args.out or str(Path(args.image).with_suffix("")) + "_heatmap.png"
     Image.fromarray(overlay).save(out_path)
-    print(f"Saved Grad-CAM overlay: {out_path}")
+    print(f"Saved the heatmap: {out_path}")
 
 
 if __name__ == "__main__":

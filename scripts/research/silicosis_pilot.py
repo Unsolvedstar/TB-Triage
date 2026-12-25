@@ -13,7 +13,7 @@ disease. Every result is therefore for a silicosis source the model never saw:
     that source's silicosis. These films come from hospitals the trial was not trained on
     either (Montgomery and New Delhi; the Pakistan films are too small for resnet512)
 
-Encoders: densenet224 is the app's own (224-px input); resnet512 reads films at 512 px, where
+Encoders: densenet224 is the one of the app's v2 models (224-px input); resnet512 reads films at 512 px, where
 small silicosis spots survive better. It downloads its weights on first use.
 
     python scripts/download_silicosis_data.py
@@ -37,8 +37,8 @@ from sklearn.metrics import roc_auc_score
 from silicosis_check import FILMS, first_copies
 from src.dataset import build_transforms, preprocess_with_box
 from src.image_io import load_film
-from src.infer import load_model_and_config
 from src.lung_crop import load_segmentation_model
+from src.model import build_model
 from src.ood import extract_features
 from src.train import EXTERNAL_SETS
 
@@ -58,9 +58,9 @@ def start_worker(encoder: str) -> None:
     torch.set_num_threads(2)
     device = torch.device("cpu")
     if encoder == "densenet224":
-        model, config = load_model_and_config(device)
+        model = build_model("densenet121_cxr").eval()
         transform = build_transforms(train=False, cached=True)
-        encode = lambda img: extract_features(model, config["architecture"], transform(img.convert("RGB"))[None])[0]
+        encode = lambda img: extract_features(model, "densenet121_cxr", transform(img.convert("RGB"))[None])[0]
     else:
         import torchxrayvision as xrv
         model = xrv.models.ResNet(weights="resnet50-res512-all").eval()

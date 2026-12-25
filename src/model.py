@@ -10,7 +10,7 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 # Architectures whose feature extractor is a torchvision-style DenseNet121
 # (`model.features`), so Grad-CAM and the OOD detector treat them identically.
 DENSENET_ARCHS = ("densenet121", "densenet121_cxr")
-ARCHITECTURES = (*DENSENET_ARCHS, "resnet18")
+ARCHITECTURES = (*DENSENET_ARCHS, "resnet18", "rad_dino")
 
 # TorchXRayVision's DenseNet121 trained jointly on NIH ChestX-ray14, PadChest,
 # CheXpert, MIMIC-CXR, Google's NIH relabels, OpenI and the RSNA pneumonia set:
@@ -69,6 +69,8 @@ def build_model(architecture: str = "densenet121", pretrained: bool = True) -> n
     classifiers use. densenet121_cxr: the same network pretrained on ~800k chest
     X-rays from many hospitals (TorchXRayVision), which starts from radiograph
     features instead of photo features and generalises better to unseen sites.
+    rad_dino: Microsoft's vision transformer for chest X-rays, which finds TB at unseen
+    hospitals far better than the DenseNets (src/rad_dino.py).
     resnet18: small ImageNet baseline, used by the tests.
     """
     if architecture == "densenet121":
@@ -80,6 +82,14 @@ def build_model(architecture: str = "densenet121", pretrained: bool = True) -> n
 
     if architecture == "densenet121_cxr":
         return _build_densenet121_cxr(pretrained)
+
+    if architecture == "rad_dino":
+        from src.rad_dino import RadDinoClassifier, load_pretrained
+
+        model = RadDinoClassifier()
+        if pretrained:
+            load_pretrained(model)
+        return model
 
     if architecture == "resnet18":
         weights = models.ResNet18_Weights.IMAGENET1K_V1 if pretrained else None

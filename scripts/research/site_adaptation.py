@@ -198,7 +198,7 @@ def plot(summary: pd.DataFrame, path: Path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--features", default="data/cache/features/densenet121_cxr.npz")
-    ap.add_argument("--checkpoint", default="models/best_model_v2.pt")  # the README results; models/best_model.pt is v2.1
+    ap.add_argument("--checkpoint", default="models/best_model_v2.pt")  # the README's results are v2's
     ap.add_argument("--config", default="models/config_v2.json")
     ap.add_argument("--manifest", default="data/processed/manifest_v2.csv")
     ap.add_argument("--out-dir", default="outputs/research")

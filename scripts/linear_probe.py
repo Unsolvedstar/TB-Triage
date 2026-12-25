@@ -32,7 +32,7 @@ from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
-from src.dataset import build_transforms
+from src.dataset import FilmFormat, build_transforms
 from src.evaluation import score_report, summary_line
 from src.model import build_model
 from src.ood import extract_features
@@ -44,10 +44,10 @@ from src.train import find_threshold_for_target_sensitivity
 FEATURE_DIR = Path("data/cache/features")
 
 
-class _CachedImages(Dataset):
-    def __init__(self, paths, cache_dir):
+class CachedImages(Dataset):
+    def __init__(self, paths, cache_dir, fmt: FilmFormat = FilmFormat()):
         self.paths, self.cache_dir = list(paths), cache_dir
-        self.transform = build_transforms(train=False, cached=True)
+        self.transform = build_transforms(train=False, cached=True, fmt=fmt)
 
     def __len__(self):
         return len(self.paths)
@@ -60,7 +60,7 @@ class _CachedImages(Dataset):
 
 @torch.no_grad()
 def extract(paths, model, arch, cache_dir, batch_size=64, workers=4) -> np.ndarray:
-    loader = DataLoader(_CachedImages(paths, cache_dir), batch_size=batch_size, num_workers=workers)
+    loader = DataLoader(CachedImages(paths, cache_dir), batch_size=batch_size, num_workers=workers)
     out = []
     for x in tqdm(loader, desc="features"):
         out.append(extract_features(model, arch, x).numpy().astype(np.float32))

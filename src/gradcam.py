@@ -1,7 +1,10 @@
 """
-Grad-CAM heatmaps so a flagged X-ray shows *where* the model saw
-TB-suggestive findings (e.g. upper-lobe opacity, cavitation) — a radiologist
-doing priority review needs that, not just a bare probability score.
+Heatmaps so a flagged X-ray shows *where* the model saw TB-suggestive findings
+(e.g. upper-lobe opacity, cavitation) — a radiologist doing priority review
+needs that, not just a bare probability score.
+
+RAD-DINO scores the lung part by part, so its heatmap is those scores. The
+other networks only score the film, so theirs is worked out with Grad-CAM.
 """
 import numpy as np
 import torch
@@ -26,10 +29,19 @@ def get_target_layer(model, architecture: str):
     raise ValueError(f"Unknown architecture: {architecture}")
 
 
+@torch.no_grad()
+def part_heatmap(model, parts: torch.Tensor, side: int) -> np.ndarray:
+    """(side, side) map in [0, 1] from RAD-DINO's part scores for one film (PartClassifier.heat)."""
+    heat = model.classifier.heat(parts)[0].cpu().numpy()
+    return np.clip(cv2.resize(heat, (side, side), interpolation=cv2.INTER_CUBIC), 0, 1)
+
+
 def compute_cam(model, architecture: str, input_tensor: torch.Tensor, target_class: int | None = None) -> np.ndarray:
-    """(H, W) Grad-CAM map in [0, 1]. target_class=None explains the highest-scoring
+    """(H, W) heatmap in [0, 1]. target_class=None explains the highest-scoring
     class; target_class=1 always explains the TB score, which is what a reviewer
-    wants to see on every film, flagged or not."""
+    wants to see on every film, flagged or not. RAD-DINO's always explains the TB score."""
+    if architecture == "rad_dino":
+        return part_heatmap(model, model.read(input_tensor)[1], input_tensor.shape[-1])
     target_layer = get_target_layer(model, architecture)
     targets = None if target_class is None else [ClassifierOutputTarget(target_class)]
     with GradCAM(model=model, target_layers=[target_layer]) as cam:

@@ -95,8 +95,7 @@ def main():
                  args.previous_version, args.previous_tag)
     for line in out["actions"]:
         print("-", line)
-    print("Next: python scripts/fit_ood.py --manifest data/processed/manifest_v2.csv "
-          "--cache-dir data/cache/lungcrop_clahe_224, restart the backend, then re-score cases.")
+    print("Next: refit the OOD detector (scripts/fit_ood.py), restart the backend, then re-score cases.")
 
 
 if __name__ == "__main__":

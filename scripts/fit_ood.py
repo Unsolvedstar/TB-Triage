@@ -2,9 +2,11 @@
 Fit the OOD detector on in-distribution (training-source) films and report how
 it separates unseen external sources.
 
-    python scripts/fit_ood.py --n-fit 500 --n-eval 150
+    python scripts/fit_ood.py --manifest data/processed/manifest_v3.csv --n-fit 2000 --n-eval 400    # v3
     python scripts/fit_ood.py --manifest data/processed/manifest_v2.csv \
-        --cache-dir data/cache/lungcrop_clahe_224        # v2 model, preprocessed cache
+        --cache-dir data/cache/lungcrop_clahe_224        # v2 and v2.1, preprocessed cache
+
+v3's features are kept from its training (scripts/rad_dino_probe.py), so that takes seconds.
 
 Writes models/ood_stats.npz. Prints the fraction of films flagged unfamiliar for
 the in-distribution test split and for the Pakistan / Montgomery external sets,
@@ -22,6 +24,7 @@ import torch
 from PIL import Image
 from tqdm import tqdm
 
+from scripts.rad_dino_probe import stored_films
 from src.dataset import build_transforms
 from src.infer import load_model_and_config
 from src.lung_crop import load_segmentation_model
@@ -70,7 +73,10 @@ def main():
         except FileNotFoundError:
             seg_model, seg_config = None, None
         transform = build_transforms(train=False, seg_model=seg_model, seg_config=seg_config, device=device)
-    feats = lambda paths: features_for(paths, model, config, transform, device, args.cache_dir)  # noqa: E731
+    if config["architecture"] == "rad_dino":
+        feats = lambda paths: stored_films(paths).film_features()  # noqa: E731
+    else:
+        feats = lambda paths: features_for(paths, model, config, transform, device, args.cache_dir)  # noqa: E731
 
     df = pd.read_csv(args.manifest)
     fit_feats = feats(sample(df[df.split == "train"], args.n_fit, 0))

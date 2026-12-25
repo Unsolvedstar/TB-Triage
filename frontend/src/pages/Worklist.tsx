@@ -402,7 +402,7 @@ function CasePanel({
             <div className="banner good"><Icon name="shield" /> <span>No input-quality concerns detected.</span></div>
           )}
           {c.borderline && (
-            <div className="banner warning"><Icon name="help" /> <span><b>Borderline.</b> The score is within 10 points of the threshold; treat the flag as uncertain.</span></div>
+            <div className="banner warning"><Icon name="help" /> <span><b>Borderline.</b> The score is within 7 points of the threshold; treat the flag as uncertain.</span></div>
           )}
           {c.unfamiliar && (
             <div className="banner warning"><Icon name="alert" /> <span><b>Unfamiliar image.</b> This film looks unlike the training data, so the score is less reliable. Prioritise a human read.</span></div>

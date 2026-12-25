@@ -31,6 +31,8 @@ def extract_features(model, architecture: str, input_tensor: torch.Tensor) -> to
     if architecture in DENSENET_ARCHS:
         x = F.relu(model.features(input_tensor))
         return F.adaptive_avg_pool2d(x, 1).flatten(1)
+    if architecture == "rad_dino":
+        return model.read(input_tensor)[2]
     if architecture == "resnet18":
         body = torch.nn.Sequential(*list(model.children())[:-1])
         return body(input_tensor).flatten(1)

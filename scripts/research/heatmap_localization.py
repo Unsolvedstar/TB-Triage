@@ -1,18 +1,20 @@
 """
-Experiment: do the Grad-CAM heatmaps the app shows point at the disease?
+Experiment: do the heatmaps the app shows point at the disease?
 
 TBX11K gives radiologist-drawn boxes around TB lesions. For every TB film in
 our val + test splits (never used to fit model weights) this runs the app's own
-analysis (src/infer.analyze_image: lung crop, score, TB-targeted Grad-CAM),
+analysis (src/infer.analyze_image: lung crop, score, heatmap),
 places the heatmap back on the film exactly as the viewer does, and measures:
 
-  hit        the heatmap's peak lies inside a lesion box ("pointing game")
+  hit        the heatmap's peak lies inside a lesion box ("pointing game"). Where several
+             points are equally hot, the share of them that does
   energy     share of the heatmap's total weight that falls inside lesion boxes
   baseline   share of the model's field of view covered by lesion boxes, i.e. what a
              heatmap with no information (uniform, or a random peak) would score
+  shown      share of the film's lesion boxes that have any visible colour in them
 
 Also reports how often each model flags active vs latent TB at its threshold.
-Both the deployed model (v2) and the previous one (v1) are measured.
+The deployed model (v3) and the earlier ones are measured.
 
     python scripts/research/heatmap_localization.py
 """
@@ -35,13 +37,15 @@ from src.gradcam import cam_on_film, heatmap_rgba
 from src.infer import analyze_image
 from src.lung_crop import load_segmentation_model
 
-# v2 is pinned to its backup; v2.1 is the deployed model (v2 + low-resolution training copies).
 MODELS = {
     "v1": ("best_model_augmented_shenzhen.pt", "config_augmented_shenzhen.json"),
     "v2": ("best_model_v2.pt", "config_v2.json"),
-    "v2.1": ("best_model.pt", "config.json"),
+    "v2.1": ("best_model_v2.1.pt", "config_v2.1.json"),  # v2 + low-resolution training copies
+    "v3": ("best_model.pt", "config.json"),  # deployed
 }
 
+
+VISIBLE = 0.2  # heatmap_rgba draws nothing up to here
 
 # Grad-CAM targets for the DenseNets. 'last_conv' (the last dense layer's 3x3 conv:
 # 32 of the 1,024 channels the classifier reads) was the app's layer until this
@@ -76,14 +80,18 @@ def localization(full_cam: np.ndarray, lesion: np.ndarray, region: np.ndarray) -
     """Pointing-game hit, heatmap energy inside lesions, and the no-information baseline."""
     cam = np.where(region, full_cam, 0.0)
     total = cam.sum()
-    peak = np.unravel_index(np.argmax(cam), cam.shape)
     in_view = lesion & region
     return {
-        "hit": bool(lesion[peak]) if total > 0 else False,
+        "hit": float(lesion[cam == cam.max()].mean()) if total > 0 else 0.0,
         "energy": float(cam[in_view].sum() / total) if total > 0 else np.nan,
         "baseline": float(in_view.sum() / max(1, region.sum())),
         "lesion_in_view": float(in_view.sum() / max(1, lesion.sum())),
     }
+
+
+def lesions_shown(full_cam: np.ndarray, boxes, size) -> float:
+    """Share of the lesion boxes in which the app draws any colour."""
+    return float(np.mean([full_cam[box_mask([b], size)].max(initial=0) > VISIBLE for b in boxes]))
 
 
 def boot_ci(x, n=2000, seed=0):
@@ -122,7 +130,7 @@ def main():
     ap.add_argument("--out-dir", default="outputs/research")
     ap.add_argument("--limit", type=int, help="first N films only (smoke test)")
     ap.add_argument("--layer", choices=sorted(CAM_LAYERS), default="app",
-                    help="Grad-CAM target layer: 'app' is whatever src/gradcam.py uses today")
+                    help="the DenseNets' Grad-CAM target layer: 'app' is whatever src/gradcam.py uses today")
     args = ap.parse_args()
     if args.layer != "app":
         gradcam.get_target_layer = CAM_LAYERS[args.layer]
@@ -152,7 +160,7 @@ def main():
             region = box_mask([r["box"]], pil.size)
             rows.append({"fname": f.fname, "split": f.split, "tb_type": f.tb_type, "model": name,
                          "prob": r["tb_probability"], "flagged": r["tb_probability"] >= config["triage_threshold"],
-                         **localization(full, lesion, region)})
+                         **localization(full, lesion, region), "shown": lesions_shown(full, f.boxes, pil.size)})
             ex[name] = {"cam": r["cam"], "box": r["box"], "p": r["tb_probability"]}
         if f.split == "test" and len(examples) < 6:
             examples.append(ex)
@@ -175,6 +183,7 @@ def main():
             "energy_in_lesion": g.energy.mean(), "energy_ci": boot_ci(g.energy.dropna()),
             "uniform_energy": g.baseline.mean(),
             "lesion_inside_crop": g.lesion_in_view.mean(),
+            "lesions_shown": g.shown.mean(),
         })
     s = pd.DataFrame(summary)
     s.to_csv(out / f"heatmap_localization_summary{tag}.csv", index=False)

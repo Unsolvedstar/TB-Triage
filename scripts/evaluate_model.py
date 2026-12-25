@@ -22,19 +22,19 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader
 
-from src.dataset import TBChestXrayDataset
+from src.dataset import FilmFormat, TBChestXrayDataset, film_format
 from src.eval_cross_source import load_classifier
 from src.evaluation import auc_within_sources, score_report, summary_line
-from src.preprocess_cache import CACHE_DIR
+from src.preprocess_cache import cache_dir_for
 from src.train import EXTERNAL_SETS, evaluate
 
 
-def score_sets(model, device, manifest, cache_dir) -> pd.DataFrame:
+def score_sets(model, device, manifest, cache_dir, fmt: FilmFormat) -> pd.DataFrame:
     """One row per film: set, source, subgroup, filepath, label, prob."""
     sets = [("internal_test", manifest)] + [(k, v) for k, v in EXTERNAL_SETS.items() if Path(v).exists()]
     frames = []
     for name, path in sets:
-        ds = TBChestXrayDataset(path, split="test", device=device, cache_dir=cache_dir)
+        ds = TBChestXrayDataset(path, split="test", device=device, cache_dir=cache_dir, fmt=fmt)
         labels, probs = evaluate(model, DataLoader(ds, batch_size=64, num_workers=2), device)
         df = ds.df.reset_index(drop=True)
         frames.append(pd.DataFrame({
@@ -64,14 +64,15 @@ def main():
     ap.add_argument("--best-model-name", default="best_model.pt")
     ap.add_argument("--config-name", default="config.json")
     ap.add_argument("--manifest", default="data/processed/manifest_v2.csv")
-    ap.add_argument("--cache-dir", default=str(CACHE_DIR))
+    ap.add_argument("--cache-dir", help="default: the folder for the model's architecture")
     ap.add_argument("--out", required=True)
     ap.add_argument("--n-boot", type=int, default=1000)
     args = ap.parse_args()
 
     device = torch.device("cpu")
     model, config = load_classifier(Path(args.ckpt_dir), args.best_model_name, args.config_name, device)
-    scores = score_sets(model, device, args.manifest, args.cache_dir)
+    arch = config["architecture"]
+    scores = score_sets(model, device, args.manifest, args.cache_dir or cache_dir_for(arch), film_format(arch))
     report = reports_from_probs(scores, config["triage_threshold"], args.n_boot)
 
     out = Path(args.out)

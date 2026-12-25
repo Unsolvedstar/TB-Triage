@@ -6,16 +6,20 @@ clean baseline has no source difference) are altered in ways that have nothing t
 do with the patient: heavier compression, handwriting outside or over the lungs, a
 lead marker, a dark border with a label, and a "photographed on a lightbox" look
 (the Pakistan TB films look like that). Each altered film goes through the full app
-pipeline (lung crop, border crop, CLAHE) and is scored by v1 and v2.
+pipeline (lung crop, border crop, CLAHE) and is scored by two models: v1 and v2 in the
+first run, v2.1 and v3 in the second.
 
 Reported per model and alteration:
   * mean change in logit for non-TB and TB films, as a share of the clean gap
     between the two classes (100% = enough to turn a typical normal into a typical TB);
   * non-TB films newly flagged / TB films newly missed at the model's threshold;
+  * non-TB films flagged at the cut-off that finds 90% of the altered TB films, i.e. what
+    a site with such films could reach with a cut-off of its own;
   * AUC when every film is altered, and "confound" AUCs when only the TB films
     (or only the non-TB films) are altered, which is how a source confound looks.
 
     python scripts/research/shortcut_stress.py [--quick]
+    python scripts/research/shortcut_stress.py --models v2.1 v3
 """
 import argparse
 import io
@@ -31,17 +35,17 @@ import pandas as pd
 import torch
 from PIL import Image, ImageDraw, ImageFont
 from sklearn.metrics import roc_auc_score
-from torchvision import transforms as T
 
-from src.dataset import IMG_SIZE, build_transforms, preprocess_with_box
+from src.dataset import FilmFormat, build_transforms, film_format
 from src.eval_cross_source import load_classifier
 from src.lung_crop import load_segmentation_model
 
-# v2 is pinned to its backup: the deployed model is now v2.1 (resolution-robust probe),
-# whose stress results come from scripts/research/source_mix_probe.py.
+# Models that the app no longer uses are read from their backups.
 MODELS = {
     "v1": ("best_model_augmented_shenzhen.pt", "config_augmented_shenzhen.json"),
     "v2": ("best_model_v2.pt", "config_v2.json"),
+    "v2.1": ("best_model_v2.1.pt", "config_v2.1.json"),
+    "v3": ("best_model.pt", "config.json"),
 }
 HANDWRITING_FONTS = ["C:/Windows/Fonts/Inkfree.ttf", "C:/Windows/Fonts/segoepr.ttf"]
 NOTE = ["Reg 4471/19", "12-03-2019", "PA view"]
@@ -156,9 +160,8 @@ PERTURBATIONS = {
 }
 
 
-def model_input(pil, seg_model, seg_config, device) -> torch.Tensor:
-    pre, _ = preprocess_with_box(pil, seg_model, seg_config, device)
-    return build_transforms(train=False, cached=True)(T.Resize((IMG_SIZE, IMG_SIZE))(pre))
+def model_input(pil, seg_model, seg_config, device, fmt: FilmFormat = FilmFormat()) -> torch.Tensor:
+    return build_transforms(train=False, seg_model=seg_model, seg_config=seg_config, device=device, fmt=fmt)(pil)
 
 
 def films(manifest: str, n_per_class: int) -> pd.DataFrame:
@@ -192,12 +195,15 @@ def summarise(scores: pd.DataFrame, thresholds: dict) -> pd.DataFrame:
             dt, dt_lo, dt_hi = mean_ci(d[y == 1] / gap)
             neg_clean_unflagged = (y == 0) & (clean < thr)
             pos_clean_flagged = (y == 1) & (clean >= thr)
+            own_cut = np.quantile(x[y == 1], 0.1, method="lower")
             rows.append({
                 "model": model, "perturbation": p,
                 "shift_non_tb": dn, "shift_non_tb_lo": dn_lo, "shift_non_tb_hi": dn_hi,
                 "shift_tb": dt, "shift_tb_lo": dt_lo, "shift_tb_hi": dt_hi,
                 "non_tb_newly_flagged": (x[neg_clean_unflagged] >= thr).mean(),
                 "tb_newly_missed": (x[pos_clean_flagged] < thr).mean(),
+                "non_tb_flagged": (x[y == 0] >= thr).mean(), "tb_flagged": (x[y == 1] >= thr).mean(),
+                "non_tb_flagged_at_90": (x[y == 0] >= own_cut).mean(),
                 "auc_clean": roc_auc_score(y, clean),
                 "auc_all_altered": roc_auc_score(y, x),
                 "auc_only_tb_altered": roc_auc_score(y, np.where(y == 1, x, clean)),
@@ -211,6 +217,7 @@ BLUE, ORANGE = "#257de0", "#f47230"  # categorical slots 1 and 2 (dataviz defaul
 
 
 def figure(example: dict, summary: pd.DataFrame, path: Path):
+    """summary: of two models, the older one first."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -224,14 +231,14 @@ def figure(example: dict, summary: pd.DataFrame, path: Path):
         ax.axis("off")
 
     alts = [p for p in names if p != "clean"][::-1]
+    old, new = summary.model.unique()
     axes = bottom.subplots(1, 2, sharex=True, sharey=True)
     for ax, (col, label) in zip(axes, [("shift_non_tb", "Non-TB films"), ("shift_tb", "TB films")]):
-        for model, colour in [("v2", BLUE), ("v1", ORANGE)]:
+        for model, colour in [(new, BLUE), (old, ORANGE)]:
             s = summary[summary.model == model].set_index("perturbation").loc[alts]
-            yy = np.arange(len(alts)) + (0.15 if model == "v2" else -0.15)
+            yy = np.arange(len(alts)) + (0.15 if model == new else -0.15)
             ax.hlines(yy, s[f"{col}_lo"] * 100, s[f"{col}_hi"] * 100, color=colour, lw=2)
-            ax.plot(s[col] * 100, yy, "o", ms=8, color=colour, mec="white", mew=2,
-                    label=f"{model} ({'deployed' if model == 'v2' else 'previous'})")
+            ax.plot(s[col] * 100, yy, "o", ms=8, color=colour, mec="white", mew=2, label=model)
         ax.axvline(0, color="#888", lw=1)
         ax.set_yticks(range(len(alts)))
         ax.set_yticklabels(alts, fontsize=9)
@@ -252,23 +259,26 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--manifest", default="data/processed/manifest_v2.csv")
     ap.add_argument("--out-dir", default="outputs/research")
+    ap.add_argument("--models", nargs=2, default=["v1", "v2"], choices=MODELS, help="the older one first")
     ap.add_argument("--per-class", type=int, default=99)
     ap.add_argument("--quick", action="store_true", help="12 films per class")
     ap.add_argument("--replot", action="store_true", help="redraw the figure from the saved summary")
     args = ap.parse_args()
     out = Path(args.out_dir)
+    name = "shortcut_stress" if args.models == ["v1", "v2"] else "shortcut_stress_" + "_".join(args.models)
     if args.replot:
         f = films(args.manifest, args.per_class).query("label == 1").iloc[0]
         orig = Image.open(f.filepath).convert("RGB")
         rng = np.random.default_rng(0)
         example = {p: np.asarray(fn(orig, rng).convert("L")) for p, fn in PERTURBATIONS.items()}
-        figure(example, pd.read_csv(out / "shortcut_stress_summary.csv"), out / "shortcut_stress.png")
+        figure(example, pd.read_csv(out / f"{name}_summary.csv"), out / f"{name}.png")
         return
 
     device = torch.device("cpu")
     seg_model, seg_config = load_segmentation_model(device)
-    models = {k: load_classifier(Path("models"), ck, cf, device) for k, (ck, cf) in MODELS.items()}
+    models = {k: load_classifier(Path("models"), *MODELS[k], device) for k in args.models}
     thresholds = {k: float(np.log(c["triage_threshold"] / (1 - c["triage_threshold"]))) for k, (_, c) in models.items()}
+    formats = {k: film_format(c["architecture"]) for k, (_, c) in models.items()}
     df = films(args.manifest, 12 if args.quick else args.per_class)
 
     rows, example = [], None
@@ -276,13 +286,13 @@ def main():
         rng = np.random.default_rng(i)
         orig = Image.open(f.filepath).convert("RGB")
         altered = {p: fn(orig, rng) for p, fn in PERTURBATIONS.items()}
-        batch = torch.stack([model_input(im, seg_model, seg_config, device) for im in altered.values()])
+        batches = {fmt: torch.stack([model_input(im, seg_model, seg_config, device, fmt) for im in altered.values()])
+                   for fmt in set(formats.values())}
         with torch.no_grad():
-            for name, (model, _) in models.items():
-                out = model(batch)
-                logit = (out[:, 1] - out[:, 0]).numpy()
-                rows += [{"filepath": f.filepath, "label": f.label, "subgroup": f.subgroup, "model": name,
-                          "perturbation": p, "logit": float(l)} for p, l in zip(altered, logit)]
+            for k, (model, _) in models.items():
+                logits = model(batches[formats[k]])
+                rows += [{"filepath": f.filepath, "label": f.label, "subgroup": f.subgroup, "model": k,
+                          "perturbation": p, "logit": float(l)} for p, l in zip(altered, (logits[:, 1] - logits[:, 0]).numpy())]
         if example is None and f.label == 1:
             example = {p: np.asarray(im.convert("L")) for p, im in altered.items()}
         if i % 20 == 0:
@@ -290,12 +300,12 @@ def main():
 
     out.mkdir(parents=True, exist_ok=True)
     scores = pd.DataFrame(rows)
-    scores.to_csv(out / "shortcut_stress_scores.csv", index=False)
+    scores.to_csv(out / f"{name}_scores.csv", index=False)
     summary = summarise(scores, thresholds)
-    summary.to_csv(out / "shortcut_stress_summary.csv", index=False)
-    figure(example, summary, out / "shortcut_stress.png")
+    summary.to_csv(out / f"{name}_summary.csv", index=False)
+    figure(example, summary, out / f"{name}.png")
     cols = ["model", "perturbation", "shift_non_tb", "shift_tb", "non_tb_newly_flagged", "tb_newly_missed",
-            "auc_clean", "auc_all_altered", "auc_only_tb_altered", "auc_only_non_tb_altered"]
+            "non_tb_flagged", "tb_flagged", "non_tb_flagged_at_90", "auc_clean", "auc_all_altered", "auc_only_tb_altered", "auc_only_non_tb_altered"]
     with pd.option_context("display.width", 250):
         print(summary[cols].round(3).to_string(index=False))
 

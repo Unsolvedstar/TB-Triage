@@ -52,21 +52,22 @@ docs/data_requests/
 # Lists of single films and paths of this computer: the scripts make them again
 data/raw/*_dataset_path.json
 data/processed/manifest_v2.csv
+data/processed/manifest_v3.csv
 data/processed/dadb_eval_manifest.csv
 outputs/split_overlap.csv
 outputs/eval/*_probs.csv
 outputs/research/*_scores.csv
 outputs/research/*_films*.csv
-outputs/research/covid_pneumonia_check.csv
-outputs/research/lung_changes_check.csv
+outputs/research/covid_pneumonia_check*.csv
+outputs/research/lung_changes_check*.csv
 outputs/research/other_lung_disease_trial.csv
-outputs/research/silicosis_check.csv
+outputs/research/silicosis_check*.csv
 outputs/research/silicosis_pilot_densenet224.csv
 outputs/research/silicosis_pilot_resnet512.csv
 
 # Figures that show films from other people's data sets
-outputs/research/heatmap_examples_*.png
-outputs/research/shortcut_stress.png
+outputs/research/heatmap_examples*.png
+outputs/research/shortcut_stress*.png
 
 # Features and progress logs
 outputs/research/*.npz

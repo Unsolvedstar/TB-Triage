@@ -21,6 +21,8 @@ candidates (README "Model", item 4). Every densenet121_cxr probe shares the
 frozen backbone, so features are computed once per film and version, and each
 candidate's folded head is applied to them; its validation AUC comes from the
 cached features of the whole validation split. v1 (its own backbone) runs in full.
+v3 reads the altered films from files, through the feature store of
+scripts/rad_dino_probe.py; lung_changes_check.py uses the same files.
 
     python scripts/research/sharpness_stress.py
 """
@@ -37,6 +39,7 @@ import torch
 from PIL import Image
 from sklearn.metrics import roc_auc_score
 
+from scripts.rad_dino_probe import stored_films, tb_log_odds
 from shortcut_stress import model_input
 from src.eval_cross_source import load_classifier
 from src.film_transforms import processed_look, shrink, unsharp
@@ -60,7 +63,9 @@ PROBES = {
     "same, prevalence-matched": "models/candidates/cxr_probe_sharp_pm",
 }
 V1 = ("models", "best_model_augmented_shenzhen.pt", "config_augmented_shenzhen.json")
+V3 = ("models/candidates/rad_dino", "best_model.pt", "config.json")
 FEATURES = Path("data/cache/features/densenet121_cxr.npz")
+ALTERED = Path("data/cache/altered")
 
 
 def stress_films(manifest: str, n_non_tb: int) -> pd.DataFrame:
@@ -68,6 +73,19 @@ def stress_films(manifest: str, n_non_tb: int) -> pd.DataFrame:
     v = m[(m.split == "val") & (m.source == "tbx11k")]
     return pd.concat([v[v.label == 1], v[v.label == 0].sample(min(n_non_tb, (v.label == 0).sum()), random_state=0)]) \
         .reset_index(drop=True)
+
+
+def save_versions(df: pd.DataFrame) -> pd.DataFrame:
+    """Every version of every film as a file. Returns df once per version, with the columns version and file."""
+    ALTERED.mkdir(parents=True, exist_ok=True)
+    out = []
+    for i, (name, alter) in enumerate(VERSIONS.items()):
+        files = df.filepath.tolist() if name == "clean" else [str(ALTERED / f"{Path(p).stem}_{i}.png") for p in df.filepath]
+        for film, file in zip(df.filepath, files):
+            if not Path(file).exists():
+                alter(Image.open(film).convert("RGB")).convert("L").save(file)
+        out.append(df.assign(version=name, file=files))
+    return pd.concat(out, ignore_index=True)
 
 
 def compute(df: pd.DataFrame, cache: Path) -> dict:
@@ -136,8 +154,13 @@ def main():
             scorers[name] = ({v: f(data[f"feat|{v}"]) for v in VERSIONS}, thr,
                              roc_auc_score(val.label, f(Fval)))
     _, v1_config = load_classifier(Path(V1[0]), V1[1], V1[2], torch.device("cpu"))
-    t = v1_config["triage_threshold"]
-    scorers = {"v1": ({v: data[f"v1|{v}"] for v in VERSIONS}, float(np.log(t / (1 - t))), np.nan), **scorers}
+    v3, v3_config = load_classifier(Path(V3[0]), V3[1], V3[2], torch.device("cpu"))
+    altered = save_versions(df)
+    store = stored_films(altered.file)
+    v3_score = altered.file.map(dict(zip(store.paths, tb_log_odds(store, v3))))
+    logit = lambda config: float(np.log(config["triage_threshold"] / (1 - config["triage_threshold"])))
+    scorers = {"v1": ({v: data[f"v1|{v}"] for v in VERSIONS}, logit(v1_config), np.nan), **scorers,
+               "v3": ({v: v3_score[altered.version == v].to_numpy() for v in VERSIONS}, logit(v3_config), v3_config["training"]["val_auc"])}
 
     rows = []
     for name, (s, thr, val_auc) in scorers.items():

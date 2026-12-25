@@ -17,6 +17,7 @@ import label_leakage as ll  # noqa: E402
 import lung_changes_check as lc  # noqa: E402
 import other_lung_disease_trial as od  # noqa: E402
 import results_by_sex as rs  # noqa: E402
+import sharpness_stress as st  # noqa: E402
 import shortcut_stress as ss  # noqa: E402
 import silicosis_check as sc  # noqa: E402
 import silicosis_pilot as sp  # noqa: E402
@@ -55,10 +56,14 @@ def test_localization_hit_energy_and_baseline():
     cam[5, 3] = 1.0
     cam[0, 9] = 100.0  # outside the region the model saw: must be ignored
     r = hl.localization(cam, lesion, region)
-    assert r["hit"] is True
+    assert r["hit"] == 1
     assert r["energy"] == pytest.approx(0.75)
     assert r["baseline"] == pytest.approx(4 / 50)
     assert r["lesion_in_view"] == 1.0
+    cam[5, 3] = 3.0  # as hot as the point in the lesion
+    assert hl.localization(cam, lesion, region)["hit"] == 0.5
+    assert hl.lesions_shown(cam / 100, [(0, 0, 2, 2), (3, 5, 4, 6)], (10, 10)) == 0  # too faint to be drawn
+    assert hl.lesions_shown(cam, [(0, 0, 2, 2), (6, 6, 8, 8)], (10, 10)) == 0.5
 
 
 def test_stratified_auc_only_compares_pairs_within_a_stratum():
@@ -255,42 +260,66 @@ def test_other_lung_disease_trial_learns_a_third_answer_and_tabulates_it_correct
 def test_second_check_labels_any_disease_and_leaves_the_tb_flags_alone():
     rng = np.random.default_rng(0)
     cloud = lambda n, tb=0, other=0: rng.normal(size=(n, 3)) + np.array([tb, other, 0])
-    films = np.concatenate([cloud(1000), cloud(200, tb=5), cloud(200, other=5)]), np.repeat([od.HEALTHY, od.TB, od.OTHER_DISEASE], [1000, 200, 200])
-    val = np.concatenate([cloud(500), cloud(50, tb=5), cloud(50, other=5)]), np.repeat([od.HEALTHY, od.TB, od.OTHER_DISEASE], [500, 50, 50])
-    tests = {"healthy": cloud(500), "TB": cloud(100, tb=5), "covid": cloud(100, other=5)}
-    tb_model = (lambda F: np.c_[1 - (F[:, 0] > 4), F[:, 0] > 4].astype(float)), 0.5  # misses the TB films below 4
+    films = np.concatenate([cloud(1000), cloud(200, tb=5), cloud(200, other=5)]), np.arange(1400) >= 1000
+    val = np.concatenate([cloud(500), cloud(50, tb=5), cloud(50, other=5)]), np.arange(600) >= 500
+    F = np.concatenate([cloud(500), cloud(100, tb=5), cloud(100, other=5)])
+    tests = pd.DataFrame({"group": np.repeat(["healthy", "TB", "covid"], [500, 100, 100])})
+    tb_probability = 1 / (1 + np.exp(4 - F[:, 0]))  # misses the TB films below 4
 
     check = lc.second_check(*films, *val)
-    scores = lc.run("toy", check, tests, tb_model)
-    assert (scores.flagged_as_tb == np.concatenate([F[:, 0] > 4 for F in tests.values()])).all()
+    scores = lc.run(check, tests, F, tb_probability, 0.5)
+    assert (scores.flagged_as_tb == (F[:, 0] >= 4)).all() and scores.group.equals(tests.group)
     t = lc.summarise(scores).set_index("group")
     assert 0.05 < t.share["healthy"] < 0.15 and t.share["covid"] > 0.95 and t.share["TB"] > 0.8
-    assert t.not_flagged["TB"] == (tests["TB"][:, 0] <= 4).sum() and t.flagged_or_labelled["TB"] > t.flagged_as_tb["TB"]
+    assert t.not_flagged["TB"] == (F[500:600, 0] < 4).sum() and t.flagged_or_labelled["TB"] > t.flagged_as_tb["TB"]
     assert lc.auc_with_range(scores, "changes_score", "covid", "healthy").startswith(("0.99", "1.0"))
 
-    # The plain weights that the app uses give the same scores as the fitted scaler and regression
-    probs = od.fit(films[0], films[1] != od.HEALTHY, val[0], val[1] != od.HEALTHY)[0]
-    assert np.allclose(scores.changes_score, probs(np.concatenate(list(tests.values())))[:, 1], atol=1e-9)
+
+def test_second_check_tests_every_group_on_the_right_films(tmp_path, monkeypatch):
+    pd.DataFrame([("rsna", "pneumonia", "p.png", ""), ("rsna", "pneumonia", "again.png", "p.png"), ("covid_ar", "covid", "c.dcm", "")],
+                 columns=["source", "group", "file", "same_as"]).to_csv(tmp_path / "covid_pneumonia_check.csv", index=False)
+    pd.DataFrame([("silicosis_pattern", "nioh/s.png", ""), ("silicosis_and_tb", "nioh/b.png", ""), ("clear", "nioh/n.png", "")],
+                 columns=["group", "file", "same_as"]).to_csv(tmp_path / "silicosis_check.csv", index=False)
+    films = pd.DataFrame([("k.png", "test", "kaggle_rsna", "normal"), ("n.png", "test", "kaggle_shenzhen", "normal"), ("h.png", "test", "tbx11k", "healthy"),
+                          ("t.png", "test", "kaggle_belarus", "tb"), ("seen.png", "train", "kaggle_rsna", "normal"), ("sick.png", "train", "rsna", "pneumonia")],
+                         columns=["filepath", "split", "source", "subgroup"])
+    for name in ("montgomery", "pakistan"):
+        pd.DataFrame({"filepath": [f"{name}/1.png", f"{name}/0.png"], "label": [1, 0]}).to_csv(tmp_path / f"{name}.csv", index=False)
+    monkeypatch.setattr(lc, "EXTERNAL_SETS", {n: tmp_path / f"{n}.csv" for n in ("montgomery", "pakistan")})
+    monkeypatch.setattr(lc, "rsna_normal_films", lambda trained_on: ["r.png"] if trained_on.tolist() == ["seen.png"] else [])
+    t = lc.list_test_films(films, tmp_path)
+    assert t.filepath.tolist() == [str(Path(p)) for p in (
+        "p.png", "c.dcm", lc.FILMS / "nioh/s.png", lc.FILMS / "nioh/b.png", "r.png", "k.png", "h.png", "t.png", "montgomery/1.png", "montgomery/0.png", "pakistan/1.png")]
+    assert t.group.tolist() == ["pneumonia, RSNA", "COVID-19, Arkansas", "silicosis", "silicosis with TB", "normal, RSNA", "normal, RSNA (TB set's copies)",
+                                "healthy, TBX11K", "TB, internal test", "TB, montgomery", "not TB, montgomery", "TB, pakistan"]
 
 
 def test_second_check_pairs_altered_films_with_the_right_answers(tmp_path, monkeypatch):
-    kinds = ["healthy", "sick_but_no_tb", "tb"]
-    films = pd.DataFrame([{"filepath": f"{i}.png", "split": "train" if i < 60 else "val", "subgroup": kinds[i % 3], "label": int(i % 3 == 2)}
-                          for i in range(90)])
-    films.to_csv(tmp_path / "manifest.csv", index=False)
-    feature = {p: np.array([i % 3], np.float32) for i, p in enumerate(films.filepath)}  # gives the film's kind away
-    monkeypatch.setattr(lc, "SHARP_COPIES", 15)
-    monkeypatch.setattr(lc, "stored", lambda name: {p: feature[p] for p in films.filepath[films.split == "train"]})
-    F, y = lc.sharpened_copies(tmp_path / "manifest.csv")
-    assert len(y) == 30 and (y == od.TB).sum() == 15
-    assert (y == np.array([od.HEALTHY, od.OTHER_DISEASE, od.TB])[F[:, 0].astype(int)]).all()
+    films = pd.DataFrame({"filepath": [f"{i}.png" for i in range(9)], "subgroup": ["healthy", "sick_but_no_tb", "tb"] * 3})
+    feature = {f: float(i % 3 == 1) for i, f in enumerate(films.filepath)}  # only the sick films show changes
+    versions = pd.concat([films.assign(version="clean", file=films.filepath), films.assign(version="sharpened", file="sharp " + films.filepath)])
+    monkeypatch.setattr(lc, "stress_films", lambda manifest, n: films)
+    monkeypatch.setattr(lc, "save_versions", lambda df: versions)
 
-    shuffled = films.filepath[films.split == "val"].sample(frac=1, random_state=0)
-    clean = np.stack([feature[p] for p in shuffled])
-    np.savez(tmp_path / "s.npz", **{"filepaths": shuffled.to_numpy(str), "feat|clean": clean, "feat|sharpened": clean + 1, "v1|clean": clean[:, 0]})
+    class Store:
+        paths = np.array(sorted(versions.file, reverse=True))  # not in the order of the table
+        film_features = lambda self: np.array([[feature[p.removeprefix("sharp ")] + p.startswith("sharp ")] for p in self.paths])
+    monkeypatch.setattr(lc, "stored_films", lambda files: Store())
     check = {"weights": np.array([1.0]), "intercept": -0.5, "cut_off": 0.5}  # "changes" from 0.5 up
-    t = lc.on_altered_films({"toy": check}, tmp_path / "manifest.csv", tmp_path / "s.npz").toy
-    assert t.to_dict() == {("clean", "healthy"): 0, ("clean", "sick_but_no_tb"): 1, ("sharpened", "healthy"): 1, ("sharpened", "sick_but_no_tb"): 1}
+    t = lc.on_altered_films(check, "manifest.csv")
+    assert t.loc["clean"].to_dict() == {"healthy": 0, "sick_but_no_tb": 1, "tb": 0} and (t.loc["sharpened"] == 1).all()
+
+
+def test_altered_films_are_saved_once_and_clean_ones_read_from_where_they_are(tmp_path, monkeypatch, make_xray_png):
+    films = pd.DataFrame({"filepath": [str(make_xray_png(f"{i}.png", size=300, seed=i)) for i in range(2)], "label": [0, 1]})
+    monkeypatch.setattr(st, "ALTERED", tmp_path / "altered")
+    t = st.save_versions(films)
+    assert t.file[t.version == "clean"].tolist() == films.filepath.tolist() and t.version.nunique() == 5 and len(t) == 10
+    small = t[t.version == "256 px"].iloc[1]
+    expected = st.VERSIONS["256 px"](Image.open(small.filepath).convert("RGB")).convert("L")
+    assert small.label == 1 and np.array_equal(np.asarray(Image.open(small.file)), np.asarray(expected)) and max(expected.size) == 256
+    monkeypatch.setitem(st.VERSIONS, "sharpened", None)  # not made again
+    assert st.save_versions(films).equals(t)
 
 
 def test_answers_reads_the_tb_set_labels():

@@ -231,7 +231,7 @@ def test_health_and_model_card(client, tmp_path):
 
 # ---- second check: lung changes ----------------------------------------------
 LUNG_CHECK = {"weights": np.zeros(512), "intercept": 0.0, "cut_off": 0.5, "network": "x", "tb_model": "v-test",
-              "trained_on": {"tb_set": 10}, "results": [{"group": "covid", "films": 5, "flagged": 2, "labelled": 3}]}
+              "trained_on": "10 films", "results": [{"group": "covid", "films": 5, "flagged": 2, "labelled": 3}]}
 
 
 def _csv(client):

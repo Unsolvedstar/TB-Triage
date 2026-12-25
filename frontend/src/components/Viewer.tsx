@@ -28,7 +28,7 @@ const isTyping = (e: KeyboardEvent) => {
 
 /**
  * Film viewer: wheel zoom about the cursor, drag to pan, double-click to fit.
- * The Grad-CAM layer is an RGBA image the same size as the film, so it stays
+ * The heatmap layer is an RGBA image the same size as the film, so it stays
  * registered at every zoom level. Window/level adjustments apply to the film only.
  */
 export function Viewer({ c }: { c: Case }) {

@@ -29,7 +29,7 @@ from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader
 
-from src.dataset import TBChestXrayDataset
+from src.dataset import FilmFormat, TBChestXrayDataset, film_format
 from src.lung_crop import load_segmentation_model
 from src.model import build_model
 from src.train import evaluate, find_threshold_for_target_sensitivity, sensitivity_at_threshold
@@ -46,9 +46,10 @@ def load_classifier(ckpt_dir: Path, best_model_name: str, config_name: str, devi
     return model, config
 
 
-def score_manifest(manifest, model, device, seg_model=None, seg_config=None, batch_size=16, num_workers=0):
+def score_manifest(manifest, model, device, seg_model=None, seg_config=None, batch_size=16, num_workers=0,
+                   fmt: FilmFormat = FilmFormat()):
     """Scores every image in manifest's "test" split once. Returns (labels, probs)."""
-    ds = TBChestXrayDataset(manifest, split="test", seg_model=seg_model, seg_config=seg_config, device=device)
+    ds = TBChestXrayDataset(manifest, split="test", seg_model=seg_model, seg_config=seg_config, device=device, fmt=fmt)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=num_workers)
     labels, probs = evaluate(model, loader, device)
     if len(set(labels.tolist())) < 2:
@@ -98,7 +99,7 @@ def run_eval(
 ):
     labels, probs = score_manifest(
         manifest, model, device, seg_model=seg_model, seg_config=seg_config,
-        batch_size=batch_size, num_workers=num_workers,
+        batch_size=batch_size, num_workers=num_workers, fmt=film_format(config["architecture"]),
     )
 
     auc = roc_auc_score(labels, probs)
@@ -144,7 +145,7 @@ def recalibrate_threshold(
     """
     labels, probs = score_manifest(
         manifest, model, device, seg_model=seg_model, seg_config=seg_config,
-        batch_size=batch_size, num_workers=num_workers,
+        batch_size=batch_size, num_workers=num_workers, fmt=film_format(config["architecture"]),
     )
     target_sensitivity = target_sensitivity if target_sensitivity is not None else config["target_sensitivity"]
 

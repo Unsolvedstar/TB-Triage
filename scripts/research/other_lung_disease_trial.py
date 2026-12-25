@@ -1,7 +1,7 @@
 """
 Trial: can the TB model also recognise other lung diseases, and does that cut false TB alarms?
 
-The app's model (v2.1: scripts/linear_probe.py with 1,000 low-resolution copies per class)
+The app's model at the time (v2.1: scripts/linear_probe.py with 1,000 low-resolution copies per class)
 answers "TB" or "not TB". It learned "not TB" from healthy films and from the sick films of one collection (TBX11K).
 This refits it in two ways and compares them with v2.1:
   * more films: RSNA's pneumonia, other abnormalities and normal films, added as "not TB"
@@ -44,9 +44,7 @@ from download_pneumonia_covid_data import RAW_DIR, rsna_table, rsna_test_films, 
 from linear_probe import FEATURE_DIR
 from silicosis_check import FILMS
 from silicosis_pilot import SILICOSIS, film_features
-from src.infer import load_model_and_config
-from src.lung_changes import network_id
-from src.model import build_model
+from src.eval_cross_source import load_classifier
 from src.preprocess_cache import CACHE_DIR
 from src.train import EXTERNAL_SETS, find_threshold_for_target_sensitivity
 
@@ -230,10 +228,8 @@ def load(manifest: str, checks: str, workers: int) -> SimpleNamespace:
 
 
 def app_model():
-    """The app's own TB model on stored features: its probabilities (TB last) and its cut-off."""
-    model, config = load_model_and_config(torch.device("cpu"))
-    if network_id(model) != network_id(build_model(TAG)):
-        sys.exit("The app's TB model does not use the network that made the stored features, so it cannot score them.")
+    """v2.1, the app's TB model until v3, on stored features: its probabilities (TB last) and its cut-off."""
+    model, config = load_classifier(Path("models"), "best_model_v2.1.pt", "config_v2.1.json", torch.device("cpu"))
     return lambda F: torch.softmax(model.classifier(torch.from_numpy(F)), 1).detach().numpy(), config["triage_threshold"]
 
 

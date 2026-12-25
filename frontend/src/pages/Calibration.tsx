@@ -72,8 +72,8 @@ export function Calibration() {
         <div>
           <h1>Calibration &amp; settings</h1>
           <p>
-            A threshold tuned on one hospital's films does not carry over to another: the same model flagged almost nothing at one
-            external site and almost everything at another. Calibrate on your own confirmed films before relying on the flags.
+            A threshold that suits one hospital can miss TB or flag too many films at another. Calibrate on your own confirmed films
+            before relying on the flags.
           </p>
         </div>
       </div>
@@ -87,7 +87,7 @@ export function Calibration() {
               <div className="muted">{sourceText}</div>
             </div>
             <dl className="kv" style={{ flex: 1, minWidth: 260 }}>
-              <dt>Training default</dt><dd>{info ? pctFine(info.triage_threshold) : '—'} (for {info ? pct(info.target_sensitivity) : '—'} sensitivity on validation films)</dd>
+              <dt>Training default</dt><dd>{info ? pctFine(info.triage_threshold) : '—'} (set to find {info ? pct(info.target_sensitivity) : '—'} of TB films)</dd>
               <dt>Learned from reviews</dt>
               <dd>{learned ? `${pctFine(learned.threshold)} from ${learned.n_tb} TB / ${learned.n_normal} not-TB outcomes` : 'Not yet: needs 20 confirmed of each'}</dd>
               <dt>Site calibration</dt>

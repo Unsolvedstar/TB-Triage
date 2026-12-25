@@ -10,7 +10,7 @@ from PIL import Image
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
-from scripts.build_training_manifest import build, drop_overlap, shenzhen_rows, tbx11k_rows
+from scripts.build_training_manifest import RSNA_REPEATS, build, drop_overlap, rsna_sick_rows, shenzhen_rows, tbx11k_rows
 from scripts.check_split_overlap import best_matches
 from scripts.compare_models import ensemble
 from scripts.deploy_model import deploy
@@ -171,6 +171,19 @@ def test_manifest_builder_merges_sources(tmp_path):
     assert shenzhen_rows(tmp_path / "nowhere").empty
     with pytest.raises(FileNotFoundError):
         tbx11k_rows(tmp_path / "nowhere")
+
+
+def test_v3_manifest_adds_rsnas_sick_films_as_not_tb(tmp_path):
+    repeat = min(RSNA_REPEATS)
+    films = [{"patientId": "a", "class": "Lung Opacity"}, {"patientId": "b", "class": "No Lung Opacity / Not Normal"},
+             {"patientId": "c", "class": "Normal"}, {"patientId": repeat, "class": "Lung Opacity"},
+             {"patientId": "not downloaded", "class": "Lung Opacity"}]
+    for name in ("a", "b", "c", repeat):
+        (tmp_path / f"{name}.png").touch()
+    df = rsna_sick_rows(films, tmp_path)
+    assert df["filepath"].tolist() == [str(tmp_path / "a.png"), str(tmp_path / "b.png")]
+    assert df["subgroup"].tolist() == ["pneumonia", "other_abnormality"]
+    assert set(df["label"]) == {0} and set(df["split"]) == {"train"} and set(df["source"]) == {"rsna"}
 
 
 def test_heatmap_rgba_is_registered_to_the_crop_box():

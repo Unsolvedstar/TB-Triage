@@ -23,6 +23,7 @@ import torch
 from PIL import Image
 from scipy.stats import binomtest
 
+from src.dataset import even_contrast, film_format
 from src.image_io import load_film
 from src.infer import analyze_image, load_model_and_config
 from src.lung_crop import load_segmentation_model
@@ -44,10 +45,13 @@ def start_worker() -> None:
 
 def score(file: str) -> tuple[float, bool, np.ndarray]:
     """TB probability, whether the app would warn that the film is unfamiliar, and a
-    contrast-free thumbnail of the lung crop for finding repeats."""
+    thumbnail of the lung crop for finding repeats, with its contrast evened out: without
+    that, films of different people look alike."""
     path = FILMS / file
     result = analyze_image(load_film(path.read_bytes(), path.name).image, *app)
-    thumb = np.asarray(Image.fromarray(result["model_input"]).resize((64, 64), Image.BILINEAR), np.float32).ravel()
+    crop = result["model_input"]
+    crop = crop if film_format(app[1]["architecture"]).clahe else even_contrast(crop)
+    thumb = np.asarray(Image.fromarray(crop).resize((64, 64), Image.BILINEAR), np.float32).ravel()
     thumb -= thumb.mean()
     return result["tb_probability"], bool(result.get("unfamiliar")), thumb / (np.linalg.norm(thumb) + 1e-6)
 

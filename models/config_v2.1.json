@@ -1,0 +1,27 @@
+{
+  "architecture": "densenet121_cxr",
+  "triage_threshold": 0.14887487503307492,
+  "target_sensitivity": 0.95,
+  "test_auc": 0.9655202080441116,
+  "test_sensitivity_at_threshold": 0.949748743718593,
+  "test_specificity_at_threshold": 0.8669260700389105,
+  "training": {
+    "method": "linear_probe",
+    "C": 0.1,
+    "scale_floor": 1.0,
+    "manifest": "data/processed/manifest_v2.csv",
+    "n_train": 10201,
+    "lowres_copies": {
+      "per_class": 1000,
+      "side_px": 256
+    },
+    "sources": {
+      "tbx11k": 6599,
+      "kaggle_rsna": 2172,
+      "shenzhen": 662,
+      "kaggle_shenzhen": 561,
+      "kaggle_belarus": 207
+    }
+  },
+  "version": "v2.1 \u00b7 CXR DenseNet-121, resolution-robust \u00b7 Dec 2026"
+}

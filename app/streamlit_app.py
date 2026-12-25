@@ -5,7 +5,7 @@ Upload a batch of chest X-rays; the app scores every image and ranks them by
 TB probability, highest first, so the queue itself reflects what this tool
 is actually for: re-ordering a radiologist's review queue so the
 highest-risk films get looked at first, not reading images one at a time.
-Selecting any row shows that case's Grad-CAM overlay.
+Selecting any row shows that case's heatmap.
 
 Run:
     streamlit run app/streamlit_app.py
@@ -62,8 +62,8 @@ with st.sidebar:
     m1.metric("Sensitivity", f"{config['test_sensitivity_at_threshold']:.3f}")
     m2.metric("Specificity", f"{config['test_specificity_at_threshold']:.3f}")
     st.caption(
-        f"Triage threshold {config['triage_threshold']:.3f}, tuned for "
-        f"~{config['target_sensitivity'] * 100:.0f}% sensitivity on held-out validation data."
+        f"Triage threshold {config['triage_threshold']:.3f}, set to find about "
+        f"{config['target_sensitivity'] * 100:.0f}% of TB films before any local calibration."
     )
     if seg_model is None:
         st.warning("No lung-segmentation model found — running without lung-crop preprocessing.")
@@ -146,7 +146,7 @@ col1, col2 = st.columns(2)
 with col1:
     st.image(load_film(case["upload"].getvalue(), case["filename"]).image, caption="Original", width="stretch")
 with col2:
-    st.image(case["overlay"], caption="Grad-CAM (model attention)", width="stretch")
+    st.image(case["overlay"], caption="Heatmap: which regions raised the TB score", width="stretch")
 
 prob_pct = case["tb_probability"] * 100
 if case["flagged"]:

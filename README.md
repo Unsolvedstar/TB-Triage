@@ -13,28 +13,117 @@ for likely-positive films, not to replace a radiologist's read.
 
 ## How it works
 
-1. Each film is cropped to its lung fields by a segmentation U-Net and
-   contrast-normalised (CLAHE). A DenseNet-121 scores the crop for TB. In v2
-   the backbone was pretrained on ~800k chest X-rays and a classifier was
-   fitted on top of it. The current model, v2.1, refits that classifier with
-   low-resolution copies of training films added, so that blur alone no
-   longer reads as TB. In v1 an ImageNet DenseNet-121 was fine-tuned. See
-   "v2" below.
+1. A segmentation U-Net crops each film to its lung fields. RAD-DINO, a network
+   that Microsoft trained on 880,000 chest X-rays, reads the crop. A small
+   classifier, trained here, gives each of 100 parts of the lungs a TB score,
+   and the film's score comes from all of them. This is the current model, v3.
+   Earlier versions used a DenseNet-121. See "v3" below.
 2. Because the classifier is a screening tool, the operating threshold is
-   **not** the default 0.5 cutoff. It's tuned on a held-out validation set to
-   hit a target sensitivity (default 95%) — missing a TB case is far more
-   costly than a false alarm that just gets bumped up the review queue.
-3. Every flagged image gets a **Grad-CAM overlay** showing which regions of
-   the film drove the score, so the reviewing radiologist sees *why* it was
-   flagged (e.g. upper-lobe opacity, cavitation) rather than a bare number.
-   Measured against radiologists' lesion boxes, its hottest point lands on a
-   lesion in about half of TB films (a random point: 20%). Treat it as a
-   pointer to look at, not an outline of the disease (see "Research" below).
+   **not** the default 0.5 cutoff. It is set to find a target share of TB
+   (default 95%) at hospitals that the scoring model had not seen. Missing a
+   TB case is far more costly than a false alarm that just gets bumped up the
+   review queue.
+3. Every flagged image gets a **heatmap** of the parts' scores, so the reviewing
+   radiologist sees *why* it was flagged (e.g. upper-lobe opacity, cavitation)
+   rather than a bare number. Measured against radiologists' lesion boxes, its
+   hottest point lands on a lesion in 91% of TB films (a random point:
+   20%). Treat it as a pointer to look at, not an outline of the disease (see
+   "Research" below).
 4. A film that is not flagged can still get a **"Lung changes"** label. It comes
    from a second check for any lung disease, such as pneumonia, and never
    changes the TB score or flag (see "Second check" below).
 
-## v2: more data and a chest-X-ray backbone (December 2026)
+## v3: better at hospitals it has not seen (December 2026)
+
+**Summary.** v3 is in the app since 24 December 2026. Its aim was fewer mistakes at
+hospitals the model has not seen, where v2.1 did badly. To measure that, each of
+five hospital sets was left out of training in turn. v3's recipe tells TB films from
+the others there with a mean AUC of 0.963, against 0.821 for v2.1's. Where 90% of
+the TB films are found, it wrongly flags 7% of the other films, against 54%.
+
+| Hospital left out of training | Films (TB) | v2.1's recipe: AUC, specificity at 90% sensitivity | v3's recipe: the same | v3's recipe at its own cut-off: sensitivity / specificity |
+|---|---|---|---|---|
+| TBX11K, China | 8,346 (796) | 0.763, 28% | **0.933, 81%** | 95% / 65% |
+| Shenzhen, China | 662 (336) | 0.814, 43% | **0.970, 97%** | 92% / 96% |
+| Kaggle "NLM" portion | 793 (390) | 0.966, 92% | **0.981, 99%** | 96% / 84% |
+| Montgomery, USA | 138 (58) | 0.869, 45% | **0.970, 100%** | 91% / 99% |
+| New Delhi, India | 278 (125) | 0.692, 22% | **0.960, 90%** | 100% / 41% |
+| **Mean** | | 0.821, 46% | **0.963, 93%** | 95% / 77% |
+
+"Research", experiment 11, gives the method, the rule that was fixed beforehand and
+the caveats.
+
+**What is new**
+
+- **Another network.** RAD-DINO is a vision transformer (ViT-B/14) that Microsoft
+  trained, without labels, on 882,775 chest X-rays. It reads the lung crop at 280 px
+  with the film's own contrast. It is not trained further here (`src/rad_dino.py`).
+- **It reads the lungs part by part.** One linear layer gives each of 10 x 10 parts
+  a TB score. The film's score lies above their mean and below the highest, so
+  disease in one corner is not averaged away. The layer learned from film labels
+  only (`scripts/rad_dino_probe.py`).
+- **Every hospital counts the same** in training, so the largest set does not decide.
+- **2,995 more films without TB** in training: pneumonia and other abnormalities
+  from the RSNA challenge set, next to the 10,201 films of v2
+  (`data/processed/manifest_v3.csv`).
+- **The cut-off comes from hospitals that the scoring model had not seen**: each
+  training hospital with both classes was left out in turn. v2.1 took it from the
+  training hospitals' own films, and it found too little TB elsewhere.
+
+**The model in the app, on the same films as v2.1.** v3 never trained on any of them.
+It was scored on the internal test films once, when it was finished. Still, most of
+them are not untouched: Montgomery, New Delhi and the test films of TBX11K and the
+Kaggle "NLM" portion had helped to choose the recipe (experiment 11). AUC with its 95%
+interval, the rest at each model's own cut-off (`outputs/eval/rad_dino.json`):
+
+| Films | AUC: v2.1 | AUC: v3 | TB found: v2.1, v3 | Others flagged: v2.1, v3 | Others flagged where 90% of TB is found: v2.1, v3 |
+|---|---|---|---|---|---|
+| Internal test (1,484; 199 TB) | 0.966 (0.945-0.981) | 0.965 (0.952-0.975) | 95%, 94% | 13%, 21% | 7%, 10% |
+| – within TBX11K (872; 99 TB) | 0.974 (0.950-0.989) | 0.957 (0.933-0.976) | 97%, 95% | 12%, 25% | 6%, 13% |
+| – within Kaggle "NLM" (115; 48 TB) | 0.961 (0.907-0.993) | 0.998 (0.994-1.000) | 92%, 100% | 9%, 13% | 6%, 0% |
+| Montgomery, USA (138; 58 TB) | 0.849 (0.779-0.917) | **0.967 (0.929-0.994)** | 74%, 91% | 18%, 4% | 56%, 2.5% |
+| New Delhi, India (278; 125 TB) | 0.692 (0.632-0.755) | **0.950 (0.925-0.972)** | 78%, 100% | 50%, 50% | 76%, 13% |
+| Pakistan (3,008; 2,494 TB)† | 0.752 (0.729-0.773) | **0.934 (0.925-0.942)** | 94%, 96% | 79%, 67% | 68%, 17% |
+
+†Its TB films and its other films come from different image sources, so these numbers
+partly measure that (experiment 2).
+
+At its training hospitals v3 is as good as v2.1 overall, and somewhat weaker within
+TBX11K. At the outside hospitals it is far better.
+
+**What it costs**
+
+- **More films of other lung disease are flagged at the default cut-off:** 70% of
+  pneumonia films, 68% of COVID-19 films and 42% of TBX11K's films with another
+  disease, against 41%, 39% and 16% with v2.1. Silicosis stays at four in five. Where
+  both models find the same share of TB at the outside hospitals, v3 flags fewer of
+  all of these (experiments 8 and 9). A flag means "read this film first", not "this
+  is TB".
+- **A longer queue at the training hospitals:** it flags 31% of the internal test
+  films, v2.1 24%.
+- **Photographed films, and small films that are also compressed, need a cut-off of
+  their own.** At the default one v3 flags 92% and 85% of those without TB (v2.1: 74%
+  and 65%), although it ranks them better than v2.1 does (experiment 3).
+- **The model file is larger:** 173 MB instead of 28 MB. The app is not slower: with
+  either model it needs about 0.7 seconds per film on an 8-core laptop.
+- **RAD-DINO is shared for research only.** Its licence (MIT) allows any use, but its
+  makers say it is not meant for clinical practice. Settle that with them before
+  clinical or commercial use.
+
+**Why the default cut-off aims at 95% of TB.** At the five hospitals left out it finds
+91% to 100% and flags 23% of the other films on average. Aimed at 90%, it would flag
+only 11%, but find 82% to 97% (`unseen_hospital.py --sensitivity 0.9`). A missed case
+costs more than a false alarm. In the app, a site chooses its own target when it
+calibrates.
+
+**Going back to v2.1.** Copy `models/best_model_v2.1.pt`, `config_v2.1.json`,
+`ood_stats_v2.1.npz` and `lung_changes_v2.1.json` over `best_model.pt`,
+`config.json`, `ood_stats.npz` and `lung_changes.json`, then restart the backend.
+
+## v2 and v2.1: more data and a chest-X-ray backbone (December 2026)
+
+v3 replaced v2.1 in the app on 24 December 2026. This section describes the two
+versions before it. Its data section also holds for v3.
 
 **Summary.** v2 is trained on 3x more films from more hospitals, including
 3,750 "sick but not TB" films (other lung disease), and on a backbone that
@@ -46,7 +135,7 @@ there, though v1 does better at the high-sensitivity end. On the Pakistan set
 it is much worse than v1. That set turned out to be confounded by image source,
 which v1 appears to exploit (see below).
 
-**v2.1 (current, December 2026)** is v2 with its classifier refitted on 2,000
+**v2.1** is v2 with its classifier refitted on 2,000
 extra copies of training films shrunk to 256 px. Research showed that v2 had
 partly learned "blurry = TB". v2.1 matches v2 on full-size films and holds up
 far better on small or photographed ones. See "Research", experiment 5.
@@ -122,7 +211,7 @@ heavily processed films as TB.
 |---|---|---|---|---|---|---|
 | v1: ImageNet DenseNet-121, Kaggle data | 0.921 (0.898-0.942) | 0.780 (0.724-0.830) | 0.999 (0.997-1.000) | 0.834 (0.759-0.896) | 56% | 0.935 (0.926-0.943) |
 | v2: CXR DenseNet-121 + probe (deployed until v2.1) | **0.968 (0.949-0.983)** | **0.976 (0.953-0.990)** | 0.971 (0.926-0.997) | 0.839 (0.766-0.906) | 33% | 0.698 (0.675-0.720) |
-| **v2.1: v2 probe refitted with 256-px copies (deployed)** | 0.966 (0.945-0.981) | 0.974 (0.950-0.989) | 0.961 (0.907-0.993) | 0.849 (0.779-0.917) | 44% | 0.752 (0.729-0.773) |
+| **v2.1: v2 probe refitted with 256-px copies (deployed until v3)** | 0.966 (0.945-0.981) | 0.974 (0.950-0.989) | 0.961 (0.907-0.993) | 0.849 (0.779-0.917) | 44% | 0.752 (0.729-0.773) |
 | v2 fine-tuned last block (not selected) | 0.950 (0.927-0.969) | 0.967 (0.944-0.983) | 0.936 (0.875-0.981) | 0.874 (0.812-0.932) | 48% | 0.695 (0.673-0.717) |
 | v1 + v2 probe ensemble (not selected) | 0.966 (0.949-0.978) | 0.918 (0.880-0.950) | 0.999 (0.997-1.000) | 0.867 (0.800-0.926) | – | 0.891 (0.876-0.904) |
 
@@ -133,7 +222,7 @@ so a best case; with 58 TB films this point rests on the hardest ~6 of them.
 
 At each model's own validation threshold (95% target sensitivity):
 
-| | v1 | v2 | v2.1 (deployed) |
+| | v1 | v2 | v2.1 |
 |---|---|---|---|
 | Internal test sensitivity / specificity | 64% / 99% | 93% / 88% | 95% / 87% |
 | Internal test films flagged | 10% | 23% | 24% |
@@ -176,48 +265,57 @@ kept as `models/best_model_augmented_shenzhen.pt`.
 
 ## Research: what the model looks at and where it breaks (December 2026)
 
-Experiments on v2 (v1 alongside for comparison), run through the same
-pipeline as the app. Scripts are in `scripts/research/`, results (CSV and
-figures) in `outputs/research/`, unit tests in `tests/test_research.py`.
-Lists of single films and figures that show films are not on GitHub; the
-scripts make them again.
+Experiments 1 to 10 were made with v2 and v2.1, and "deployed" there means one of
+those two. Where v3 was measured as well, its result is added. Experiment 11 led
+to v3. Everything runs through the same pipeline as the app. Scripts are in
+`scripts/research/`, results (CSV and figures) in `outputs/research/`, unit tests
+in `tests/test_research.py`. Lists of single films and figures that show films are
+not on GitHub; the scripts make them again.
 
 **What changed in the app because of them**
 
-- Heatmaps now come from the full final feature map (`norm5`). The old layer
-  covered 32 of its 1,024 channels. v2's lesion hit rate went from 16% to 51%.
-- The low-resolution warning now fires below 512 px instead of 200 px,
-  because v2 over-calls TB on small films.
-- The deployed model is now v2.1, the resolution-robust probe from
-  experiment 5. Experiments 1-5 were run on v2. v2.1 was re-measured on the
-  heatmap check and the resolution curve.
+- The model is now v3, chosen by how well its recipe does at hospitals it has not
+  seen (experiment 11). Before it, experiment 5 had led to v2.1.
+- The heatmap now shows the TB score of each part of the lungs. The DenseNets' came
+  from Grad-CAM, first on a layer that saw 32 of the network's 1,024 channels, then on
+  all of them (experiment 1).
+- The low-resolution warning now fires below 512 px instead of 200 px (experiment 3).
 - Films that are not flagged as TB can get a "Lung changes" label from a second
-  check (experiment 9). TB scores and flags did not change.
+  check (experiment 9). It never changes a TB score or flag.
 
 **Main findings**
 
+- **Another network finds TB far better at new hospitals (experiment 11).** Over five
+  hospitals, each left out of training in turn, v3's recipe reaches a mean AUC of
+  0.963 and v2.1's 0.821.
+- **Most weaknesses found in v2.1 are gone in v3:** sharpened films (experiment 7),
+  the New Delhi machines (6) and the gap between women and men (10).
+- **Two are not.** Other lung disease is still often flagged as TB (8, 9), and so are
+  photographed films and small compressed ones (3).
 - **Heatmaps:** v2's heatmap was no better than chance until the layer
-  change.
+  change. v3's hottest point lies on a lesion in 91% of TB films.
 - **Resolution:** v2 learned part of "blurry = TB" from the Kaggle sources.
   Training on low-resolution copies largely removes this.
 - **Dataset labels:** in most public datasets the label can be read from the
   film's corners.
 - **Shortcut check:** v2's TBX11K accuracy survives matching on those corners.
-- **Local adaptation:** a local correction beats a threshold-only re-tune once
-  a site has about 20 confirmed films per class.
-- **A third external site (DA/DB, New Delhi) reverses the v1/v2 ranking.** v1
-  scores 0.875 and v2.1 0.692. The cause is not known. The v2.x scores track
-  sharpness there, but softening the films does not lower them (experiment 7).
+- **Local adaptation:** with v2, a local correction beats a threshold-only re-tune
+  once a site has about 20 confirmed films per class. With v3 the re-tune the app
+  does already leaves 19% false alarms at Montgomery and in New Delhi, against 62% and
+  81% with v2.1 (experiment 4).
+- **A third external site (DA/DB, New Delhi) reversed the v1/v2 ranking.** v1
+  scores 0.875 and v2.1 0.692; v3 scores 0.950. The v2.x scores track sharpness
+  there, but softening the films does not lower them (experiment 7).
 - **Sharpening:** v2.1 ranks sharpened films no better than chance. Training
   on sharpened copies fixes that (experiment 7), but not DA/DB.
 - **Silicosis is mistaken for TB:** v2.1 flags 65 of 80 open silicosis films
-  that have no known TB (experiment 8).
-- **So are COVID-19 and pneumonia:** v2.1 flags 39% and about a third of these
-  patients, against 17% of normal films. Teaching the TB model about them made
-  it miss more TB at Montgomery. A separate "lung changes" check does not have
-  that problem, so the app now has one (experiment 9).
-- **Women get more false alarms than men:** 29% against 25% of people without TB
-  (experiment 10). The cause is not known.
+  that have no known TB, v3 66 (experiment 8).
+- **So are COVID-19 and pneumonia:** v3 flags 68% and 70% of these patients, against
+  15% of normal films. v2.1 flagged fewer (39% and 41%), but only because it missed
+  more TB: where both find the same share of TB, v3 flags fewer. A separate "lung
+  changes" check marks most of the rest (experiment 9).
+- **Women got more false alarms than men with v2.1:** 29% against 25% of people
+  without TB. With v3 they do not (experiment 10).
 
 ### 1. Do the heatmaps point at the disease? (`heatmap_localization.py`)
 
@@ -227,8 +325,9 @@ radiologists' lesion boxes: 155 active TB, 36 latent, 6 both.
 **Method.** For each film the app's own analysis runs: lung crop, score, then a
 TB-targeted Grad-CAM mapped back onto the full film. A "hit" means the
 hottest point lies inside a box. The baseline is the chance that a random
-point in the analysed region lands in a box: 20%. 96% of box area falls inside
-the lung crop.
+point in the analysed region lands in a box: 20%. Where several points are equally
+hot, the share of them inside a box counts. 96% of box area falls inside the lung
+crop.
 
 | Heatmap layer | Model | Peak inside a lesion box (95% CI) | Share of heat inside boxes | Random point / uniform heat |
 |---|---|---|---|---|
@@ -237,6 +336,7 @@ the lung crop.
 | `norm5` (now) | v1 | 30% (24-37) | 25% | 20% |
 | `norm5` (now) | **v2** | **51% (44-58)** | 27% (24-30) | 20% |
 | `norm5` (now) | v2.1 (deployed) | 52% (45-59) | 27% (25-30) | 20% |
+| none: the parts' own scores | **v3** (experiment 11), added later | **91% (87-95)** | 71% (69-74) | 20% |
 
 **What this shows**
 
@@ -254,9 +354,15 @@ the lung crop.
   TB. v1 flags 34% and 28%.
 - **v2.1 behaves the same as v2.** Peak on a lesion in 52% of TB films
   (active 55%, latent 33%), and it flags 94% of active and 97% of latent TB.
+- **v3 needs no Grad-CAM, and its heatmap points at the disease.** It shows the score
+  of each part of the lungs. The hottest point lies on a lesion in 93% of films with
+  active and 82% with latent TB, and 95% of the lesions get some colour. The colours
+  also follow the film's own score, so a film with a low score stays faint or empty.
+  That scale was chosen on the validation films. v3 flags 95% of active and 92% of
+  latent TB.
 
-Figures: `heatmap_examples_norm5.png` (now) and
-`heatmap_examples_last_conv.png` (before).
+Figures: `heatmap_examples.png` (v1 to v3), `heatmap_examples_norm5.png` (v1 to v2.1)
+and `heatmap_examples_last_conv.png` (before).
 
 ### 2. How much of each dataset's label is visible outside the lungs? (`label_leakage.py`)
 
@@ -344,6 +450,8 @@ v1 newly flags fewer films only because its threshold is so high: it misses
 | v2: AUC | 0.978 | 0.962 | 0.940 | 0.883 | 0.755 | 0.686 |
 | v2.1 (deployed): non-TB films flagged | 12% | 19% | 21% | 26% | 35% | 48% |
 | v2.1 (deployed): AUC | 0.978 | 0.970 | 0.964 | 0.953 | 0.936 | 0.862 |
+| v3 (experiment 11), added later: non-TB films flagged | 22% | 24% | 23% | 25% | 25% | 30% |
+| v3: AUC | 0.952 | 0.954 | 0.954 | 0.955 | 0.954 | 0.953 |
 
 **What this shows**
 
@@ -351,8 +459,7 @@ v1 newly flags fewer films only because its threshold is so high: it misses
   lung crop removes them.
 - **Resolution is v2's weak point.** Below the 512 px of its training films
   it over-calls TB, steeply below 384 px. v2.1 keeps its AUC down to 256 px
-  but still flags more normal films as they shrink, so the app's
-  low-resolution warning stays at 512 px.
+  but still flags more normal films as they shrink. v3 is steady down to 256 px.
 - **This is part of v2's Pakistan problem.** All 514 Pakistan normals are
   256×256, and v2 flags 87% of them. It is not the whole story: the
   resolution-robust probe in experiment 5 still flags 79% of them.
@@ -369,7 +476,31 @@ v1 newly flags fewer films only because its threshold is so high: it misses
 - **v1 is the more JPEG-sensitive model.** That fits its "old film = TB"
   shortcut.
 
-Figure: `shortcut_stress.png`.
+**With v3** (`--models v2.1 v3`), the same films, each model at its own cut-off. The
+last column uses cut-offs that find 90% of the TB on the films altered that way:
+
+| Alteration | Non-TB films flagged: v2.1, v3 | AUC: v2.1, v3 | Non-TB films flagged where 90% of TB is found: v2.1, v3 |
+|---|---|---|---|
+| None | 12%, 22% | 0.978, 0.952 | 5%, 14% |
+| Shrunk to 256 px | 35%, 25% | 0.936, 0.954 | 24%, 13% |
+| JPEG q60, full size | 16%, 32% | 0.977, 0.946 | 4%, 15% |
+| 256 px + JPEG q60 | 65%, **85%** | 0.924, 0.936 | 22%, 16% |
+| Handwriting outside the lungs | 12%, 22% | 0.978, 0.953 | 3%, 14% |
+| Handwriting over a lung | 40%, 24% | 0.922, 0.934 | 30%, 17% |
+| Lead marker | 13%, 23% | 0.977, 0.952 | 5%, 14% |
+| Dark border with a label | 12%, 23% | 0.972, 0.953 | 6%, 13% |
+| Photographed on a lightbox | 74%, **92%** | 0.816, 0.911 | 45%, 34% |
+
+- **Film size alone and writing over a lung hardly change what v3 flags.**
+- **Its default cut-off does not hold for small films that are also compressed, or
+  for photographed films.** It flags almost all of them. Their scores move less than
+  v2.1's do, but v3's cut-off lies close to the scores of films without TB.
+- **It still ranks such films better than v2.1.** A site that reads them needs a cut-off
+  of its own.
+- The app's low-resolution warning stays at 512 px, because small films are often
+  compressed too.
+
+Figures: `shortcut_stress.png`, `shortcut_stress_v2.1_v3.png`.
 
 ### 4. How many confirmed local films does a new site need? (`site_adaptation.py`)
 
@@ -419,8 +550,12 @@ per k.
   classes. The figure (`site_adaptation.png`) carries this caveat.
 - **The app does not do (b) yet**; it only re-tunes the threshold.
 - **v2.1 needs more than a new threshold too.** With its stored scores and the
-  app's own re-tuning on 20 films per class (2,000 draws), it catches 90% of TB at
-  Montgomery and 91% in New Delhi, but flags 61% and 81% of the other films.
+  app's own re-tuning on 20 films per class (2,000 draws), it catches 91% of TB at both
+  hospitals, but flags 62% and 81% of the other films.
+- **With v3 (experiment 11) a new threshold goes much further.** The same re-tuning
+  catches 91% of TB at both hospitals and flags 19% of the other films at both. How
+  much TB it catches still depends on which 20 films were confirmed: the middle 90% of
+  draws span 79% to 100%.
 
 ### 5. Can the probe unlearn "blurry = TB"? (`source_mix_probe.py`, `linear_probe.py --lowres-copies`)
 
@@ -529,6 +664,10 @@ authors released it publicly.
 | v2 | 0.679 (0.619-0.742) | 0.740 | 0.771 | 83% | 0.839 |
 | v2.1 (deployed) | 0.692 (0.632-0.755) | 0.753 | 0.790 | 79% | 0.849 |
 | v1 + v2.1 ensemble (mean logit) | 0.835 (0.782-0.884) | – | – | – | 0.877 |
+| **v3 (experiment 11)** | **0.950 (0.925-0.972)** | 0.919 | 0.982 | 36% | 0.967 |
+
+**v3 settles most of this.** It finds all 125 TB films. Its default cut-off still
+flags 50% of the others, 64% on DA and 36% on DB, so New Delhi needs its own cut-off.
 
 **A correlation, not the cause.** Among non-TB films, sharpness should not
 predict the TB score. For v2 and v2.1 it does, strongly:
@@ -561,9 +700,10 @@ raises the score.
 
 - **(a) Sharpness-robust probe:** done in experiment 7. It fixes sharpening
   but not DA/DB.
-- **(b) Deploy the v1 + v2.1 ensemble:** the best balance over the three
-  clean external sites (DA/DB 0.835, Montgomery 0.877). It costs 0.05 within
-  TBX11K (0.923 vs 0.974) and runs two networks per film. Not acted on.
+- **(b) Deploy the v1 + v2.1 ensemble:** the best balance over the clean
+  external sites before v3 (DA/DB 0.835, Montgomery 0.877). It costs 0.05 within
+  TBX11K (0.923 vs 0.974) and runs two networks per film. Not done.
+- **(c) Another network:** done in experiment 11.
 
 ### 7. Can the probe unlearn "sharp = TB"? (`linear_probe.py --sharp-copies`, `sharpness_stress.py`, `dadb_machine_check.py`)
 
@@ -608,6 +748,7 @@ DA/DB is reported only.
 | v2.1 (deployed) | 0.970 | 0.951 | 0.460 | 0.386 | 0.634 | 0.915 | 16% / 39% / 47% |
 | + sharpened copies | 0.972 | 0.955 | 0.949 | 0.823 | **0.866** | 0.914 | 16% / 44% / 43% |
 | + sharpened copies, prevalence-matched | **0.973** | **0.957** | 0.947 | **0.851** | 0.830 | **0.916** | 15% / **19%** / **23%** |
+| v3 (experiment 11), added later | 0.963 | 0.956 | 0.956 | 0.952 | 0.954 | 0.956 | 24% / 21% / 25% |
 
 - **v2.1 loses its ranking when films are sharpened.** Its AUC is 0.46 on
   mildly and 0.39 on strongly sharpened films. Sharpening pushes its scores
@@ -668,11 +809,11 @@ of TB detection.
 A low-resolution look still counts as weak evidence of TB: v2.1 flags 47% of
 256-px validation normals. Prevalence matching halves that.
 
-**Decision: pending.** The prevalence-matched candidate
+**Decision: not deployed; v3 took its place.** The prevalence-matched candidate
 (`models/candidates/cxr_probe_sharp_pm`) passes both the new rule and the
-earlier tie-break, with the same internal and Montgomery accuracy as v2.1.
-It is not deployed yet. It does not fix DA/DB, so site calibration
-(experiment 4) remains the answer for machines like DB.
+earlier tie-break, with the same internal and Montgomery accuracy as v2.1, but
+does not fix DA/DB. v3 needs no altered copies: none of these changes moves its AUC
+by more than 0.004, and it ranks DA/DB well (experiment 6).
 
 ### 8. Is silicosis mistaken for TB, and can open films fix it? (`silicosis_check.py`, `silicosis_pilot.py`)
 
@@ -697,6 +838,12 @@ known TB. Only 8 show silicosis with TB.
 
 A stricter cut-off does not solve it: 45 of the 80 score above 0.70 (the
 threshold is 0.149). The "unfamiliar film" warning fires on 4 of the 80.
+
+**v3 has the same problem.** It flags 66 of the 80 (83%, 73-89%), 27 of the 39 with
+another dust disease, 4 of the 10 clear ones and all 8 with silicosis and TB. At
+cut-offs where both models find 90% of the TB at Montgomery and New Delhi, it flags
+72% of the silicosis films and v2.1 92%. That is better, but in miners a flag still
+does not tell TB from silicosis.
 
 **Trial detector.** Logistic regression on frozen features, silicosis against
 everything else. Each silicosis source is scored by a model that never saw it.
@@ -832,6 +979,43 @@ validation films.
 **Decision: in the app**, as a "Lung changes" label on films that are not flagged
 as TB. It does not move a film in the queue.
 
+**With v3.** v3 flags more of these patients as TB at its own cut-off, because it is
+set to miss far less TB. At cut-offs where both models find the same share of the TB
+at Montgomery and New Delhi, it flags fewer:
+
+| Flagged as TB | v2.1, own cut-off | v3, own cut-off | v2.1, 90% of TB found | v3, 90% of TB found |
+|---|---|---|---|---|
+| Pneumonia, RSNA (235) | 41% | 70% | 67% | **47%** |
+| COVID-19 (234) | 39% | 68% | 72% | **47%** |
+| Other abnormalities, RSNA (266) | 28% | 53% | 60% | **33%** |
+| Normal, RSNA, internal test (445) | 17% | 15% | 44% | **6%** |
+| TB, Montgomery and New Delhi (183) | 77% | 97% | 90% | 90% |
+
+The second check was trained again on v3's features and training films. It needs no
+sharpened copies any more:
+
+| Films | Flagged by v3 | Labelled "lung changes" among the rest | Neither |
+|---|---|---|---|
+| Pneumonia, RSNA | 165 of 235 (70%) | 65 of 70 (93%) | 2% |
+| COVID-19 | 158 of 234 (68%) | 53 of 76 (70%) | 10% |
+| TB missed at Montgomery | – | 2 of 5 | – |
+| TB missed at Pakistan | – | 77 of 92 (84%) | – |
+| Not TB, New Delhi | 76 of 153 (50%) | 67 of 77 (87%) | 7% |
+| Not TB, Montgomery | 3 of 80 (4%) | 9 of 77 (12%) | 85% |
+| Healthy, TBX11K | 36 of 400 (9%) | 0 of 364 (0%) | 91% |
+| Normal, RSNA | 22 of 206 (11%) | 22 of 184 (12%) | 79% |
+
+- v3 missed no TB film in New Delhi.
+- A flag or a label now picks up 98% of the pneumonia patients and 90% of the COVID-19
+  patients (94% and 76% with v2.1).
+- Sharpening and stronger processing no longer fool it: it calls 0% to 7% of the
+  altered healthy films "lung changes", against 9% to 93% before.
+- It still cannot tell TB from other lung disease (AUC 0.56), and its cut-off still
+  does not suit New Delhi.
+
+`lung_changes_check.py` now trains v3's check. The version that made v2.1's numbers
+above is in commit `cf0c942`.
+
 ### 10. Are women and men treated alike? (`results_by_sex.py`)
 
 **Why.** Overall results can hide a group for which the model works less well.
@@ -864,7 +1048,99 @@ One person at Montgomery, without TB and flagged, is recorded as "O" and is left
 - **For normal films the X-ray view matters more than sex:** v2.1 flags 30% on
   bedside (AP) films, against 9% on standing (PA) ones.
 
+**With v3 the gap is gone.** v3 has trained on RSNA's hospital, so its recipe was
+fitted again without that hospital's films and scored on all 4,394 people aged 15 or
+over there (`outputs/research/results_by_sex_v3.csv`):
+
+| Flagged as TB, v3's recipe | Women | Men |
+|---|---|---|
+| RSNA, all without known TB | 1,049 of 1,907 (55%, 53-57%) | 1,390 of 2,487 (56%, 54-58%) |
+| of whom: normal | 115 of 693 (17%) | 142 of 907 (16%) |
+| of whom: pneumonia | 490 of 582 (84%) | 696 of 803 (87%) |
+| of whom: other abnormalities | 444 of 632 (70%) | 552 of 777 (71%) |
+| TB caught, Montgomery (v3 itself) | 18 of 21 (86%, 65-95%) | 35 of 37 (95%, 82-99%) |
+| False alarms, Montgomery (v3 itself) | 1 of 53 (2%) | 2 of 26 (8%) |
+
+- Within the same diagnosis and view, women's odds of a flag are 0.95 times men's
+  (p = 0.52).
+- Age makes no clear difference to normal films (17% from 50 up, 15% under 50). The
+  view matters less than it did: 20% on bedside films, 13% on standing ones.
+- **This also shows the cost of v3's cut-off at a hospital it has not seen:** it
+  flags 16% of normal films there, but 86% of the pneumonia films.
+
 **For a new site:** record sex, and report results for women and men separately.
+
+### 11. Can the model do better at hospitals it has not seen? (`unseen_hospital.py`, `rad_dino_probe.py`)
+
+**Why.** v2.1 does well at its training hospitals and much worse elsewhere: AUC
+0.85 at Montgomery and 0.69 in New Delhi. Altered training films (experiments 5
+and 7) did not close that gap.
+
+**Method.** Five hospital sets hold both TB and other films. Each one is left out
+in turn: the recipe is trained on all the others and scored on the one left out.
+That gives 1,705 unseen TB films, against 58 at Montgomery alone, so recipes that
+differ by a few points can be told apart. Pakistan is not counted, because its two
+classes come from different image sources (experiment 2).
+
+**Rule, written down before any new recipe was scored.**
+
+1. The measure is the mean AUC over the five hospitals. A new recipe must beat
+   v2.1's by at least 0.01, with the 95% interval of the difference above 0.
+2. It may not lose more than 0.01 AUC on the validation films of the training
+   hospitals.
+3. The best mean wins. Within 0.005 of the best, the simplest recipe wins.
+4. Only the winner is scored on the internal test films and on altered films, once.
+5. The cut-off is judged as well: set at the other hospitals only, how much TB
+   does it find at the one left out?
+
+**Results** (AUC, and specificity where 90% of the TB films are found):
+
+| Recipe | TBX11K | Shenzhen | Kaggle "NLM" | Montgomery | New Delhi | Mean |
+|---|---|---|---|---|---|---|
+| v2.1's: DenseNet-121 | 0.763, 28% | 0.814, 43% | 0.966, 92% | 0.869, 45% | 0.692, 22% | 0.821, 46% |
+| RAD-DINO, one score per film | 0.910, 73% | 0.952, 85% | 0.994, 100% | 0.950, 92% | 0.938, 87% | 0.949, 87% |
+| RAD-DINO, part by part | 0.924, 79% | 0.970, 97% | 0.980, 99% | 0.971, 100% | 0.963, 92% | 0.961, 93% |
+| **v3: the same, with RSNA's sick films** | 0.933, 81% | 0.970, 97% | 0.981, 99% | 0.970, 100% | 0.960, 90% | **0.963, 93%** |
+
+**What this shows**
+
+- **The network brings most of the gain.** With the same films and one score per
+  film, RAD-DINO's features gain 0.128 (0.109 to 0.148) over the DenseNet's.
+- **Scoring the lungs part by part** adds another 0.013, and the parts' scores are
+  the heatmap.
+- **The full step from v2.1's recipe to v3's is 0.142 (0.124 to 0.163).**
+- **Other lung disease is still the hard part.** Against TBX11K's healthy films
+  alone v3 reaches 0.979 there, against its films with another disease 0.887
+  (v2.1's recipe: 0.830 and 0.696).
+- **The cut-off carries over better, but not fully.** Aimed at 95% of TB, it finds
+  91% to 100% at the hospital left out and flags 1% to 59% of the other films. A new
+  site still needs its own calibration.
+
+**What did not clearly help:** a larger input (392 px), the whole film instead of
+the lung crop, single patches instead of parts of 2 x 2, training on TBX11K's lesion
+boxes, adding the DenseNet's features, and other settings of the classifier.
+Compressed copies of the training films did not help with compressed or
+photographed films, even at three times the weight.
+
+**Caveats**
+
+- **RSNA's sick films were not part of the plan.** The part-by-part recipe without
+  them failed point 2, though only just: 0.0101 below v2.1 on the validation films.
+  They were added after that. With them it is 0.0065 below.
+- The settings were chosen on the same five hospitals that measure them, so the
+  mean may flatter v3 a little. The gain is much larger than that could explain.
+- **The five sets include the internal test films** of TBX11K (872) and the Kaggle
+  "NLM" portion (115). No model that scored them had trained on them, but they had a
+  part in choosing the recipe. Repeated without them (`--without-test-films`,
+  `unseen_hospital_without_internal_test.csv`), the comparison gives the same picture:
+  the four recipes reach 0.819, 0.948, 0.961 and 0.962, and v3's gain is 0.143 (0.125
+  to 0.163).
+- Montgomery and New Delhi had been looked at in earlier experiments.
+- RAD-DINO learned, without labels, from films of the US hospital that RSNA's films
+  come from. None of the sets with TB is on its published list.
+
+**Decision: in the app as v3.** Its results on the internal test films and the
+altered films are in the "v3" section above.
 
 ## Dataset (v1)
 
@@ -1204,7 +1480,7 @@ python scripts/download_segmentation_data.py   # caches Shenzhen + Montgomery ma
 python scripts/prep_segmentation_data.py        # builds data/processed/segmentation_manifest.csv
 python -m src.train_segmentation --epochs 10    # trains the U-Net, saves models/segmentation_model.pt
 
-python -m src.train --epochs 10   # fine-tunes DenseNet121 (lung-cropped input), saves models/best_model.pt + models/config.json
+python -m src.train --epochs 10   # v1: fine-tunes DenseNet121 (lung-cropped input), saves models/best_model.pt + models/config.json
 # python -m src.train --epochs 10 --no-lung-crop   # to train on raw border-crop + CLAHE input instead
 
 # Cross-source generalization check (uses the segmentation download above; no separate download):
@@ -1216,16 +1492,38 @@ python -m src.eval_cross_source --manifest data/processed/montgomery_eval_manife
 python scripts/add_shenzhen_training_data.py
 ```
 
-**v2 model (more data, chest-X-ray backbone).** See "v2: more data and a
-chest-X-ray backbone" above for what this does and why. CPU-only is fine. The
-slow step is the one-off lung-crop cache.
+**v3 model (the current one).** See "v3" above for what this does and why. CPU-only
+is fine. The slow step is making RAD-DINO's features once, about 4 hours on 8 cores.
+It needs the films of v2 and RSNA's.
 
 ```bash
 python scripts/download_tbx11k_data.py        # TBX11K (8,399 films incl. 3,800 sick-but-not-TB), anonymous kagglehub
 python scripts/prep_pakistan_eval.py          # external test set (if not already built)
 python scripts/download_dadb_data.py          # DA/DB, New Delhi (278 films, ~2.2 GB), anonymous kagglehub
 python scripts/prep_dadb_eval.py              # external test set: DICOM -> PNG, data/processed/dadb_eval_manifest.csv
-python scripts/build_training_manifest.py     # data/processed/manifest_v2.csv (Kaggle + all Shenzhen + TBX11K)
+python scripts/download_pneumonia_covid_data.py covidchest covid_ar rsna_sample rsna_train   # ~5 GB
+python scripts/download_silicosis_data.py     # with the line above: training films, and test films for the second check
+python scripts/build_training_manifest.py     # data/processed/manifest_v3.csv, and v2's manifest_v2.csv
+
+python scripts/rad_dino_probe.py features     # downloads RAD-DINO (346 MB) and checks it; can be stopped and resumed
+python scripts/rad_dino_probe.py fit          # models/candidates/rad_dino
+python scripts/evaluate_model.py --ckpt-dir models/candidates/rad_dino --out outputs/eval/rad_dino.json
+
+# put it into service, then fit the two checks beside it
+python scripts/deploy_model.py --candidate models/candidates/rad_dino \
+    --report outputs/eval/rad_dino.json --previous-report outputs/eval/cxr_probe_lowres.json \
+    --version "v3 · RAD-DINO, part by part · Dec 2026" --previous-tag v2.1
+python scripts/fit_ood.py --manifest data/processed/manifest_v3.csv --n-fit 2000 --n-eval 400
+python scripts/research/covid_pneumonia_check.py       # these two list the second check's test films
+python scripts/research/silicosis_check.py
+python scripts/research/lung_changes_check.py --save   # models/lung_changes.json
+# restart the backend; the worklist offers to re-score cases scored by the old model
+```
+
+**v2 and v2.1 (earlier models).** See "v2 and v2.1" above. The slow step is the
+one-off lung-crop cache. The films are the same, without RSNA's.
+
+```bash
 bash scripts/run_v2_pipeline.sh               # cache -> leakage check -> probe -> fine-tune -> evaluate -> compare
 
 # then put the chosen candidate (highest validation AUC) into service:
@@ -1234,7 +1532,7 @@ python scripts/deploy_model.py --candidate models/candidates/cxr_probe \
     --version "v2 · CXR DenseNet-121 · Dec 2026" --previous-tag v1
 python scripts/fit_ood.py --manifest data/processed/manifest_v2.csv \
     --cache-dir data/cache/lungcrop_clahe_224 --n-fit 2000 --n-eval 400
-# restart the backend; the worklist offers to re-score cases scored by the old model
+# then restart the backend
 
 # v2.1: the same probe refitted with 256-px copies of 2,000 training films
 python scripts/linear_probe.py --arch densenet121_cxr --manifest data/processed/manifest_v2.csv \
@@ -1252,13 +1550,6 @@ python scripts/linear_probe.py --arch densenet121_cxr --manifest data/processed/
 python scripts/evaluate_model.py --ckpt-dir models/candidates/cxr_probe_sharp_pm --out outputs/eval/cxr_probe_sharp_pm.json
 python scripts/research/sharpness_stress.py     # the selection rule's stress films
 python scripts/research/dadb_machine_check.py   # is sharpness why DB is over-flagged? (no)
-
-# the app's second check, "lung changes" (research 9). It also uses the sharpened copies and the stress films made just above
-python scripts/download_pneumonia_covid_data.py covidchest covid_ar rsna_sample rsna_train   # ~5 GB
-python scripts/download_silicosis_data.py
-python scripts/research/covid_pneumonia_check.py
-python scripts/research/silicosis_check.py
-python scripts/research/lung_changes_check.py --save   # writes models/lung_changes.json; then restart the backend
 ```
 
 The individual steps (`src.preprocess_cache`, `scripts/check_split_overlap.py`,
@@ -1272,14 +1563,14 @@ arguments in `scripts/run_v2_pipeline.sh`.
 ```bash
 python -m src.infer --image path/to/xray.png
 ```
-Prints the TB probability, the triage flag, and saves a Grad-CAM overlay
+Prints the TB probability, the triage flag, and saves the heatmap over the film
 next to the input image.
 
 **Interactive demo (Streamlit):**
 ```bash
 streamlit run app/streamlit_app.py
 ```
-Upload an X-ray, see the flag decision and Grad-CAM heatmap side by side. Only
+Upload an X-ray, see the flag decision and the heatmap side by side. Only
 this computer can open the demo (`.streamlit/config.toml`), and uploads stay in
 memory.
 
@@ -1321,15 +1612,15 @@ Set `TRIAGE_DATA_DIR` to keep the worklist somewhere other than `data/`
   Borderline, Unfamiliar image, Check image quality) and the DICOM study
   details. Films that are not flagged can also carry a "Lung changes" label (see
   "Second check" below), which does not move them in the queue. The viewer has
-  wheel zoom about the cursor, drag to pan, an adjustable Grad-CAM overlay
-  registered on the full film, invert, brightness/contrast, and an inset of the
-  exact 224x224 lung crop the model saw. The reviewer records **TB** or
+  wheel zoom about the cursor, drag to pan, an adjustable heatmap registered on
+  the full film, invert, brightness/contrast, and an inset of the exact lung crop
+  the model saw. The reviewer records **TB** or
   **Not TB** plus a note. That signs the case off and moves to the next one.
   Keyboard: `J`/`K` move, `T`/`N` review, `H` heatmap, `I` invert, `M` model
   view, `0` fit, `/` search, `U` upload.
   An empty worklist offers 12 sample films, 5 with TB and 7 without. They are the
-  first ones of the external Montgomery set, whatever the model makes of them: it
-  misses one of the five.
+  first ones of the external Montgomery set, whatever the model makes of them: v3
+  misses one of the five and flags one of the seven.
 - **Dashboard** (`#/dashboard`): priority films waiting and the oldest one's age,
   films received today, median time from arrival to sign-off (priority vs
   routine), agreement with reviewers. Charts: 30-day volume (routine vs
@@ -1349,8 +1640,8 @@ Set `TRIAGE_DATA_DIR` to keep the worklist somewhere other than `data/`
 
 #### Second check: lung changes
 
-The TB model flags a third of pneumonia films and 39% of COVID-19 films. The rest
-used to look like any other film in the routine queue. Now a second classifier
+The TB model flags about 70% of pneumonia and COVID-19 films. Without a mark, the
+rest would look like any other film in the routine queue. So a second classifier
 (`src/lung_changes.py`) labels films that are not flagged as TB but do not look
 healthy. "Research", experiment 9, says how often it is right and where it fails.
 
@@ -1440,22 +1731,22 @@ transfer between sites:
   compares first-come-first-served reading with triaged reading, and says so
   when priority films alone exceed reading capacity.
 - **Input checks** (`src/quality.py`, `src/image_io.py`): films under 512 px
-  on the short side (the model over-calls TB on them; see "Research"),
+  on the short side (they are often compressed too, and the model over-calls TB on
+  those; see "Research"),
   near-blank and strongly coloured images; DICOM that is not CR/DX, not CHEST,
   or a lateral view; scores close to the threshold ("Borderline").
 - **Out-of-distribution detector** (`src/ood.py`, `scripts/fit_ood.py`):
-  Mahalanobis distance of the classifier's penultimate features from the
+  Mahalanobis distance of the network's features of the whole film from the
   training distribution, thresholded at the 99th percentile of held-out
-  in-distribution films. Measured for v2 (`outputs/fit_ood_v2_log.txt`): it
-  flags 1.8% of in-distribution test films. Uniform noise, a colour gradient,
-  stripes and a grey square in a black frame land at distances of 117-2,682
-  against a threshold of 48, so all four are flagged. That matters: the
-  stripes image gets a TB score of 1.000. It is mainly a "this is not a chest
-  X-ray" guard. It flags 9% of Pakistan films and 2% of Montgomery films, so
-  it is a weak site-shift signal at best; site calibration and the drift
-  monitor are for that. Refit it whenever the model changes (`fit_ood.py`;
-  `deploy_model.py` retires stale statistics). Without `models/ood_stats.npz`
-  the app simply omits the badge.
+  in-distribution films. Measured for v3 (`outputs/fit_ood_v3_log.txt`): it
+  flags 0.8% of in-distribution test films. Uniform noise, a colour gradient,
+  stripes, a grey square in a black frame and plain grey or white pictures land
+  at distances of 91-177 against a threshold of 50, so all six are flagged. It is
+  mainly a "this is not a chest X-ray" guard. It flags 5% of Pakistan films, 3% of
+  Montgomery films and 1% of New Delhi films, so it says little about a new
+  hospital; site calibration and the drift monitor are for that. Refit it
+  whenever the model changes (`fit_ood.py`; `deploy_model.py` retires stale
+  statistics). Without `models/ood_stats.npz` the app simply omits the badge.
 
 ## Project layout
 
@@ -1471,8 +1762,9 @@ scripts/download_dadb_data.py         # DA/DB download (New Delhi, two machines;
 scripts/prep_dadb_eval.py             # builds data/processed/dadb_eval_manifest.csv (DB DICOMs -> PNG)
 scripts/download_pneumonia_covid_data.py # open COVID-19 and pneumonia films (experiment 9; the RSNA ones also train the app's second check)
 scripts/download_silicosis_data.py    # open silicosis films listed in data/processed/silicosis_films.csv (safety test and trial only)
-scripts/build_training_manifest.py    # builds data/processed/manifest_v2.csv (v2 training/val/test)
-scripts/linear_probe.py               # logistic regression on frozen backbone features, folded into a checkpoint
+scripts/build_training_manifest.py    # builds data/processed/manifest_v2.csv and manifest_v3.csv (training/val/test)
+scripts/rad_dino_probe.py             # v3: makes RAD-DINO's features, then fits the part-by-part TB classifier
+scripts/linear_probe.py               # v2, v2.1: logistic regression on frozen backbone features, folded into a checkpoint
 scripts/evaluate_model.py             # scores a checkpoint on the internal test split + external sites, with CIs
 scripts/run_v2_pipeline.sh            # the whole v2 training run
 scripts/fit_ood.py                    # fits models/ood_stats.npz for the deployed checkpoint
@@ -1480,7 +1772,8 @@ scripts/check_split_overlap.py        # finds val/test films that duplicate a tr
 scripts/compare_models.py             # side-by-side AUCs (pooled, within-source, external) from saved probabilities
 scripts/deploy_model.py               # swaps in a candidate, keeps the old one, writes model cards, retires OOD stats
 scripts/research/                     # experiments behind the "Research" section (outputs in outputs/research/):
-  heatmap_localization.py             #   Grad-CAM peak vs TBX11K radiologist lesion boxes
+  unseen_hospital.py                  #   how well does a recipe find TB at a hospital it has never seen? (led to v3)
+  heatmap_localization.py             #   heatmap peak vs TBX11K radiologist lesion boxes
   label_leakage.py                    #   label predictable from film corners/frame? model AUC with corners matched
   shortcut_stress.py                  #   score change under compression, writing, markers, borders, photographing
   resolution_curve.py                 #   score drift as films shrink below training resolution
@@ -1495,7 +1788,7 @@ scripts/research/                     # experiments behind the "Research" sectio
   other_lung_disease_trial.py         #   trial: a third answer, "other lung disease", next to TB and healthy (not in the app)
   results_by_sex.py                   #   are women and men, and younger and older people, treated alike?
   lung_changes_check.py               #   trains and tests the app's second check, "lung changes" or healthy (--save writes models/lung_changes.json)
-src/preprocess_cache.py    # one-off lung-crop + CLAHE cache so training reads 224x224 PNGs
+src/preprocess_cache.py    # one-off cache of lung crops, so training reads small PNGs
 src/evaluation.py          # AUC/sensitivity/specificity with bootstrap CIs, operating points, subgroup flag rates
 src/image_io.py            # PNG/JPEG/DICOM loading (VOI LUT, MONOCHROME1), DICOM metadata without patient names
 src/film_transforms.py     # machine-style film changes (shrink, unsharp, processed look) for training copies and stress tests
@@ -1505,10 +1798,11 @@ src/lung_crop.py            # loads the segmentation U-Net, crops images to thei
 src/segmentation_model.py    # U-Net for lung-field segmentation
 src/segmentation_dataset.py   # PyTorch Dataset for paired image/lung-mask training data
 src/train_segmentation.py      # trains the segmentation U-Net, saves models/segmentation_model.pt
-src/model.py                     # DenseNet121 (ImageNet or chest-X-ray pretrained) / ResNet18 builder
+src/model.py                     # builds the networks: RAD-DINO, DenseNet121 (ImageNet or chest-X-ray pretrained), ResNet18
+src/rad_dino.py                   # v3's network: RAD-DINO in plain torch, and the part-by-part TB classifier on top
 src/train.py                      # training loop, class-weighted loss, threshold tuning, test-set report
 src/eval_cross_source.py           # evaluates a trained classifier on an out-of-source holdout manifest
-src/gradcam.py                     # Grad-CAM overlay generation
+src/gradcam.py                     # heatmaps: the parts' TB scores for v3, Grad-CAM for the DenseNets
 src/infer.py                        # single-image inference CLI
 src/quality.py, src/ood.py          # input-quality checks, feature-space OOD detector
 src/lung_changes.py                 # second check: labels films that are not flagged as TB but do not look healthy
@@ -1517,7 +1811,7 @@ src/feedback_store.py, src/insights.py # reviewer-feedback log; learned threshol
 backend/main.py, frontend/          # FastAPI worklist API + background scorer, React/TypeScript app
 app/streamlit_app.py                 # interactive triage demo
 models/                               # best_model.pt + config.json, lung_changes.json, segmentation_model.pt + segmentation_config.json
-outputs/                               # training history, saved Grad-CAM overlays
+outputs/                               # training history, evaluation reports, research results
 tests/                                  # pytest suite (see Testing below)
 ```
 
@@ -1543,8 +1837,8 @@ Streamlit app startup/error states. It runs entirely on CPU
 against synthetic images and untrained backbones — no dataset download, no
 ImageNet weights fetch, no GPU required. Tests that exercise lung-crop use a
 tiny untrained U-Net fixture, never the real trained segmentation checkpoint,
-so they stay isolated from that binary artifact. Full suite runs in well
-under 30 seconds.
+so they stay isolated from that binary artifact. The full suite takes about
+three minutes on a laptop.
 
 This is unit/integration coverage for the *code*, not clinical validation of
 the *model* — see the dataset limitations section above for what that would

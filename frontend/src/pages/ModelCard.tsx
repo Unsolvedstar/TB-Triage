@@ -11,6 +11,58 @@ const SET_NAMES: Record<string, { name: string; note: string }> = {
   pakistan: { name: 'Pakistan hospital set', note: 'External site, never trained on. Its TB and normal films come from visibly different sources (photographed films vs clean digital), so AUC here partly measures source. 83% TB.' },
 };
 
+/** What differs between the networks the TB model can run on. */
+interface NetworkText {
+  contrast: string;
+  network: string;
+  threshold: string;
+  heatmap: string;
+  chosen: string;
+  limits: string[];
+}
+
+const DENSENET_LIMITS = [
+  'Thresholds do not transfer between hospitals. Calibrate on local confirmed films.',
+  'Much weaker on photographed or digitised analogue films (Pakistan set). Validate on your own films first if you read those.',
+  'Writing or marks over the lung fields raise the score. Read annotated films yourself.',
+];
+
+const DENSENET: NetworkText = {
+  contrast: 'Contrast is normalised (CLAHE).',
+  network: 'A DenseNet-121 pretrained on ImageNet scores the crop for TB.',
+  threshold: 'on validation films',
+  heatmap: 'Grad-CAM shows which regions raised the score. On films with radiologist-marked lesions its hottest point lands on a lesion about a third of the time, so treat it as a pointer, not an outline.',
+  chosen: 'Montgomery and the Pakistan set were never used for training. The model was chosen by validation AUC; the external sets were looked at during development, so they are not fully untouched.',
+  limits: DENSENET_LIMITS,
+};
+
+const NETWORKS: Record<string, NetworkText> = {
+  densenet121: DENSENET,
+  densenet121_cxr: {
+    ...DENSENET,
+    network: 'A DenseNet-121 pretrained on ~800k chest X-rays from many hospitals (TorchXRayVision) scores the crop for TB.',
+    heatmap: 'Grad-CAM shows which regions raised the score. On films with radiologist-marked lesions its hottest point lands on a lesion about half of the time, so treat it as a pointer, not an outline.',
+    limits: [
+      ...DENSENET_LIMITS,
+      "Some digital X-ray machines' films score high without TB: on one New Delhi machine 79% of normal films were flagged, and the cause is not yet known. Calibrate on local films before relying on the flag.",
+      'The chest-X-ray backbone was pretrained on sets that include research-only licences (CheXpert, MIMIC-CXR). Check before clinical or commercial use.',
+    ],
+  },
+  rad_dino: {
+    contrast: 'The film keeps its own contrast.',
+    network: "RAD-DINO, a network that Microsoft trained on 880,000 chest X-rays, reads the crop. A classifier on top gives each of 100 parts of the lungs a TB score, and the film's score comes from all of them.",
+    threshold: 'at training hospitals that were each left out in turn',
+    heatmap: 'The heatmap shows which parts of the lungs gave the film its score, from blue (little) to red (a lot). On a film with a low score it stays faint or empty. On films with radiologist-marked lesions its hottest point lands on a lesion about nine times in ten, but it can miss a second one.',
+    chosen: 'None of the films in the table above were used for training. But the recipe was chosen by its results at five hospitals left out in turn, which include Montgomery, New Delhi and most of the internal test films. So those results may flatter the model a little.',
+    limits: [
+      'Other lung disease is often flagged too: in tests 70% of pneumonia films, 68% of COVID-19 films and 83% of silicosis films. A flag means "read this first", not "this is TB".',
+      'The default threshold fits new hospitals better than before, but not fully. At five hospitals left out of training it found 91% to 100% of TB films and flagged 1% to 59% of the others. Calibrate on local confirmed films.',
+      'Photographed films, and small films that are also compressed, score too high: in tests it flagged 92% and 85% of those without TB. It still ranks them well, so a site that reads such films needs a threshold of its own.',
+      'RAD-DINO is shared for research only, and its makers say it is not meant for clinical practice. Settle that with them before clinical or commercial use.',
+    ],
+  },
+};
+
 const ci = (v?: [number, number]) => (v ? ` (${pct(v[0], 1)}–${pct(v[1], 1)})` : '');
 const auc = (r: EvalReport) => (r.auc === undefined ? '—' : `${r.auc.toFixed(3)}${r.auc_ci95 ? ` (${r.auc_ci95[0].toFixed(3)}–${r.auc_ci95[1].toFixed(3)})` : ''}`);
 
@@ -26,6 +78,7 @@ export function ModelCard() {
   const evaluation = card?.evaluation ?? null;
   const sets = evaluation ? Object.entries(evaluation).filter(([, r]) => r && typeof r === 'object' && 'n' in r) : [];
   const training = card?.config.training;
+  const text = NETWORKS[card?.config.architecture ?? ''] ?? DENSENET;
   const subgroups = evaluation?.internal_test?.flag_rate_by_subgroup;
 
   return (
@@ -58,13 +111,10 @@ export function ModelCard() {
           <div className="card-head"><h2>How it works</h2></div>
           <div className="card-body prose">
             <ul>
-              <li>A lung-segmentation U-Net crops each film to the lung fields; contrast is normalised (CLAHE).</li>
-              <li>
-                A DenseNet-121 {card?.config.architecture === 'densenet121_cxr' ? 'pretrained on ~800k chest X-rays from many hospitals (TorchXRayVision)' : 'pretrained on ImageNet'} scores
-                the crop for TB.
-              </li>
-              <li>The flag threshold is set for {info ? pct(info.target_sensitivity) : '95%'} sensitivity on validation films, then re-tuned per site.</li>
-              <li>Grad-CAM shows which regions raised the score. On films with radiologist-marked lesions its hottest point lands on a lesion {card?.config.architecture === 'densenet121_cxr' ? 'about half' : 'about a third'} of the time, so treat it as a pointer, not an outline.</li>
+              <li>A lung-segmentation U-Net crops each film to the lung fields. {text.contrast}</li>
+              <li>{text.network}</li>
+              <li>The flag threshold is set for {info ? pct(info.target_sensitivity) : '95%'} sensitivity {text.threshold}, then re-tuned per site.</li>
+              <li>{text.heatmap}</li>
               <li>An out-of-distribution check warns on films unlike the training data.</li>
               {card?.lung_check && <li>A second check labels films that are not flagged for TB but show lung changes.</li>}
             </ul>
@@ -132,7 +182,7 @@ export function ModelCard() {
                   <thead><tr><th>Source / group</th><th className="num">Films</th><th className="num">Flagged</th></tr></thead>
                   <tbody>
                     {Object.entries(subgroups).map(([g, v]) => (
-                      <tr key={g}><td>{g.replace('_', ' ').replace('/', ' / ')}</td><td className="num">{v.n}</td><td className="num">{pct(v.flag_rate, 1)}</td></tr>
+                      <tr key={g}><td>{g.replaceAll('_', ' ').replace('/', ' / ')}</td><td className="num">{v.n}</td><td className="num">{pct(v.flag_rate, 1)}</td></tr>
                     ))}
                   </tbody>
                 </table>
@@ -169,9 +219,7 @@ export function ModelCard() {
               </p>
             )}
             <p className="subtle" style={{ marginTop: 10, fontSize: 12.5 }}>
-              Montgomery and the Pakistan set were never used for training. The model was chosen by validation AUC
-              {training?.lowres_copies ? ', with near-ties broken by accuracy on low-resolution films' : ''}; the external sets
-              were looked at during development, so they are not fully untouched. Val/test films that duplicated a training film were removed.
+              {text.chosen} Val/test films that duplicated a training film were removed.
             </p>
           </div>
         </div>
@@ -179,18 +227,10 @@ export function ModelCard() {
           <div className="card-head"><h3>Known limitations</h3></div>
           <div className="card-body prose">
             <ul>
-              <li>Thresholds do not transfer between hospitals. Calibrate on local confirmed films.</li>
               <li>Source shortcuts: in public data the TB label is partly confounded with the hospital, so some of what the model learned is scanner style, not disease.</li>
               <li>Not validated on a South African clinic population, on children, or on films with HIV-associated atypical TB presentation.</li>
               <li>The out-of-distribution check catches non-chest images, not subtle site shift.</li>
-              <li>Much weaker on photographed or digitised analogue films (Pakistan set). Validate on your own films first if you read those.</li>
-              <li>Writing or marks over the lung fields raise the score. Read annotated films yourself.</li>
-              {card?.config.architecture === 'densenet121_cxr' && (
-                <li>Some digital X-ray machines' films score high without TB: on one New Delhi machine 79% of normal films were flagged, and the cause is not yet known. Calibrate on local films before relying on the flag.</li>
-              )}
-              {card?.config.architecture === 'densenet121_cxr' && (
-                <li>The chest-X-ray backbone was pretrained on sets that include research-only licences (CheXpert, MIMIC-CXR). Check before clinical or commercial use.</li>
-              )}
+              {text.limits.map((limit) => <li key={limit}>{limit}</li>)}
             </ul>
           </div>
         </div>
@@ -242,8 +282,7 @@ function VersionComparison({ current, previous, version }: {
             </table>
           </div>
           <p className="subtle" style={{ fontSize: 12.5, marginTop: 8 }}>
-            Both models scored on the same films. The internal test split is the new, larger one, so the previous model's
-            internal number here differs from the one it reported when it was trained.
+            Both models were scored on the same films.
           </p>
         </div>
       </div>
@@ -275,7 +314,6 @@ const CHECK_GROUP_NAMES: Record<string, string> = {
 function SecondCheck({ check }: { check: LungCheck }) {
   const order = Object.keys(CHECK_GROUP_NAMES);
   const rows = [...check.results].sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
-  const { tb_set, lowres_copies, sharpened_copies, rsna } = check.trained_on;
   return (
     <>
       <h2 className="section-title">Second check: lung changes</h2>
@@ -315,9 +353,8 @@ function SecondCheck({ check }: { check: LungCheck }) {
               <li>It cannot tell which disease a film shows, and it does not reduce false TB flags.</li>
               <li>A film with neither flag nor label can still be abnormal.</li>
               <li>
-                Its cut-off comes from the training hospitals. In New Delhi it labels nearly every film that is not flagged, with or
-                without TB, and in tests it labelled most healthy films with very strong digital sharpening. Check it on local films
-                before relying on it.
+                Its cut-off comes from the training hospitals. In New Delhi it labels most of the films without TB that are not flagged.
+                Check it on local films before relying on it.
               </li>
               <li>
                 It learned from RSNA's hospital, so expect less than the RSNA rows elsewhere. It never saw COVID-19, silicosis or the
@@ -326,9 +363,7 @@ function SecondCheck({ check }: { check: LungCheck }) {
             </ul>
           </div>
           <p className="subtle" style={{ marginTop: 10, fontSize: 12.5 }}>
-            TB flags: {check.tb_model}, default threshold. Trained on the TB model's {tb_set.toLocaleString()} films,{' '}
-            {lowres_copies.toLocaleString()} shrunken and {sharpened_copies.toLocaleString()} sharpened copies of them, and{' '}
-            {rsna.toLocaleString()} films from the RSNA pneumonia challenge.
+            TB flags: {check.tb_model}, default threshold. Trained on {check.trained_on}.
           </p>
         </div>
       </div>
@@ -339,6 +374,7 @@ function SecondCheck({ check }: { check: LungCheck }) {
 const TRAIN_SOURCE_NAMES: Record<string, string> = {
   tbx11k: 'TBX11K (healthy, sick but not TB, TB)',
   kaggle_rsna: 'Kaggle TB database: RSNA (normal)',
+  rsna: 'RSNA pneumonia challenge (pneumonia, other abnormalities)',
   kaggle_shenzhen: 'Kaggle TB database: "NLM" portion',
   kaggle_belarus: 'Kaggle TB database: Belarus (TB)',
   shenzhen: 'NLM Shenzhen set',

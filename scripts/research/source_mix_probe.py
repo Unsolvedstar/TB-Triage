@@ -133,7 +133,7 @@ def main():
 
     device = torch.device("cpu")
     seg = load_segmentation_model(device)
-    model, _ = load_classifier(Path("models"), "best_model.pt", "config.json", device)
+    model, _ = load_classifier(Path("models"), "best_model_v2.1.pt", "config_v2.1.json", device)  # for its features only
     stress_df = films(args.manifest, 99)
     stress = stress_features(stress_df, model, seg, device)
     ys = stress_df.label.to_numpy()

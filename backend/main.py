@@ -4,9 +4,9 @@ FastAPI backend for the TB screening triage web app.
 Wraps the PyTorch pipeline (src/infer.py, src/lung_crop.py) behind an HTTP
 API and keeps a persistent reading worklist (src/worklist.py):
 
-  upload -> case queued -> background worker scores it (probability, Grad-CAM
-  heatmap on the full film, OOD + quality checks, second check for lung
-  changes) -> reviewer records outcome
+  upload -> case queued -> background worker scores it (probability, heatmap
+  on the full film, OOD + quality checks, second check for lung changes)
+  -> reviewer records outcome
 
 Everything stays on this machine: the SQLite worklist, the per-case images
 under data/cases/ and the site settings in data/settings.json.

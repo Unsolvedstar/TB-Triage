@@ -2,10 +2,11 @@
 Experiment: at what film resolution do the scores start to drift?
 
 The same clean internal-test films as shortcut_stress.py (TBX11K, 512x512 originals)
-are shrunk so their longer side is N px, then scored by v1, v2 and the deployed v2.1
+are shrunk so their longer side is N px, then scored by v1, v2, v2.1 and the deployed v3
 through the full app pipeline. Sets the minimum size the app's quality check should accept.
 
-    python scripts/research/resolution_curve.py
+    python scripts/research/resolution_curve.py               # all models
+    python scripts/research/resolution_curve.py --models v3   # one; the others' results in the files stay
 """
 import argparse
 import sys
@@ -21,10 +22,10 @@ from PIL import Image
 from sklearn.metrics import roc_auc_score
 
 from shortcut_stress import MODELS, _shrink, films, model_input
+from src.dataset import film_format
 from src.eval_cross_source import load_classifier
 from src.lung_crop import load_segmentation_model
 
-MODELS = {**MODELS, "v2.1": ("best_model.pt", "config.json")}  # v2.1: deployed
 SIZES = [512, 448, 384, 320, 256, 192]
 
 
@@ -33,21 +34,23 @@ def main():
     ap.add_argument("--manifest", default="data/processed/manifest_v2.csv")
     ap.add_argument("--out-dir", default="outputs/research")
     ap.add_argument("--per-class", type=int, default=99)
+    ap.add_argument("--models", nargs="+", choices=list(MODELS), default=list(MODELS))
     args = ap.parse_args()
 
     device = torch.device("cpu")
     seg_model, seg_config = load_segmentation_model(device)
-    models = {k: load_classifier(Path("models"), ck, cf, device) for k, (ck, cf) in MODELS.items()}
+    models = {k: load_classifier(Path("models"), ck, cf, device) for k, (ck, cf) in MODELS.items() if k in args.models}
     df = films(args.manifest, args.per_class)
 
     rows = []
     for i, f in df.iterrows():
         orig = Image.open(f.filepath).convert("RGB")
-        batch = torch.stack([model_input(_shrink(orig, n).convert("RGB") if n < max(orig.size) else orig,
-                                         seg_model, seg_config, device) for n in SIZES])
+        shrunk = [_shrink(orig, n).convert("RGB") if n < max(orig.size) else orig for n in SIZES]
+        batches = {fmt: torch.stack([model_input(im, seg_model, seg_config, device, fmt) for im in shrunk])
+                   for fmt in {film_format(config["architecture"]) for _, config in models.values()}}
         with torch.no_grad():
-            for name, (model, _) in models.items():
-                out = model(batch)
+            for name, (model, config) in models.items():
+                out = model(batches[film_format(config["architecture"])])
                 rows += [{"filepath": f.filepath, "label": f.label, "model": name, "size": n,
                           "logit": float(l)} for n, l in zip(SIZES, (out[:, 1] - out[:, 0]).numpy())]
         if i % 40 == 0:
@@ -72,8 +75,11 @@ def main():
     s = pd.DataFrame(summary)
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    scores.to_csv(out / "resolution_curve_scores.csv", index=False)
-    s.to_csv(out / "resolution_curve.csv", index=False)
+    for table, name in ((scores, "resolution_curve_scores.csv"), (s, "resolution_curve.csv")):
+        if (out / name).exists():
+            before = pd.read_csv(out / name)
+            table = pd.concat([before[~before.model.isin(args.models)], table])
+        table.to_csv(out / name, index=False)
     print(s.round(3).to_string(index=False))
 
 

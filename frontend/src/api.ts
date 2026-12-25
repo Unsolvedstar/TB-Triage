@@ -159,7 +159,7 @@ export interface ModelCard {
 /** The second check, "lung changes" or not, and how it did beside the TB model on films neither learned from. */
 export interface LungCheck {
   tb_model: string;
-  trained_on: { tb_set: number; lowres_copies: number; sharpened_copies: number; rsna: number };
+  trained_on: string;
   results: { group: string; films: number; flagged: number; labelled: number }[];
 }
 

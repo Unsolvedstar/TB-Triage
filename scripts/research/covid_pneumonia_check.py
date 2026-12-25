@@ -5,8 +5,8 @@ Sends films of patients with COVID-19, pneumonia or another abnormality through 
 own reader, lung crop and model, and reports the share flagged as TB. It counts one film
 per patient and each picture once, and leaves out children under 15 (where the age is
 known) and films below 512 px, on which the model over-calls TB (MIN_SIDE_PX in
-src/quality.py). For comparison, v2.1 flags 17% of the normal RSNA films in the internal
-test split (outputs/eval/cxr_probe_lowres_probs.csv).
+src/quality.py). For comparison, v3 flags 15% of the normal RSNA films in the internal
+test split and v2.1 flagged 17%.
 
     python scripts/download_pneumonia_covid_data.py covidchest rsna_sample covid_ar
     python scripts/research/covid_pneumonia_check.py

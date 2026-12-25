@@ -9,14 +9,14 @@ distrust the score rather than silently trusting it.
 import numpy as np
 from PIL import Image
 
-# Every training film was at least 512 px on its short side. Shrinking clean test
-# films below that makes the model over-call TB. v2.1 (deployed, trained with 256-px
-# copies) flags 12% of non-TB films at 512 px, 21% at 384, 35% at 256; v2 flagged
-# 10%, 24% and 76% (scripts/research/resolution_curve.py).
+# Every training film was at least 512 px on its short side. v3 copes with clean films that
+# are only shrunk: it flags 22% of those without TB at 512 px and 25% at 256 px (v2.1: 12%
+# and 35%). But small films are often compressed too, and then it flags 85% of them
+# (scripts/research/resolution_curve.py, shortcut_stress.py).
 MIN_SIDE_PX = 512
 MIN_CONTRAST_STD = 20.0
 MAX_MEAN_SATURATION = 25.0
-BORDERLINE_MARGIN = 0.10
+BORDERLINE_MARGIN = 0.07  # with v3, 21% of validation films without TB lie this close to the cut-off, as they did within 0.10 with v2.1
 
 
 def assess_quality(pil_image: Image.Image) -> list[str]:
@@ -24,8 +24,8 @@ def assess_quality(pil_image: Image.Image) -> list[str]:
     warnings = []
     w, h = pil_image.size
     if min(w, h) < MIN_SIDE_PX:
-        warnings.append(f"Low resolution ({w}x{h}px, training films were 512px or more): "
-                        "the model over-calls TB on small films, so read this one yourself.")
+        warnings.append(f"Low resolution ({w}x{h}px, training films were 512px or more): small films are often "
+                        "compressed too, and the model over-calls TB on those. Read this one yourself.")
 
     rgb = np.asarray(pil_image.convert("RGB"), dtype=np.float32)
     if rgb.std() < MIN_CONTRAST_STD:
