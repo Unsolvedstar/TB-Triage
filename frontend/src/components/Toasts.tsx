@@ -7,9 +7,11 @@ interface Toast {
   kind: Kind;
   title: string;
   body?: string;
+  /** Stays until the reader closes it. */
+  stays: boolean;
 }
 
-const ToastContext = createContext<(kind: Kind, title: string, body?: string) => void>(() => {});
+const ToastContext = createContext<(kind: Kind, title: string, body?: string, stays?: boolean) => void>(() => {});
 
 export function useToast() {
   return useContext(ToastContext);
@@ -21,10 +23,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
   const push = useCallback(
-    (kind: Kind, title: string, body?: string) => {
+    (kind: Kind, title: string, body?: string, stays = false) => {
       const id = next.current++;
-      setToasts((t) => [...t.slice(-3), { id, kind, title, body }]);
-      window.setTimeout(() => dismiss(id), kind === 'error' ? 8000 : 4000);
+      setToasts((t) => [...t.filter((x) => x.stays), ...t.filter((x) => !x.stays).slice(-3), { id, kind, title, body, stays }]);
+      if (!stays) window.setTimeout(() => dismiss(id), kind === 'error' ? 8000 : 4000);
     },
     [dismiss],
   );

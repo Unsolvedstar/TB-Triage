@@ -172,9 +172,10 @@ def film_recipe(store: dict, C: float = 1e-4):
     return run
 
 
-def part_recipe(df: pd.DataFrame, sensitivity: float, cut_offs: dict):
+def part_recipe(df: pd.DataFrame, sensitivity, cut_offs: dict):
     """v3's recipe. Also puts into cut_offs, for each hospital left out, the cut-off that the other
-    hospitals would have set for it: each of them left out in turn as well."""
+    hospitals would have set for it: each of them left out in turn as well. For several sensitivities
+    it puts in {sensitivity: cut-off}."""
     store = Store(only=set(df.filepath))
     known = df.set_index("filepath").loc[store.paths]
     hospital, y = known.site.to_numpy(str), known.label.to_numpy()
@@ -186,7 +187,8 @@ def part_recipe(df: pd.DataFrame, sensitivity: float, cut_offs: dict):
         X = project(store, main_directions({g: m for g, m in all_moments.items() if g.rsplit("/", 1)[0] in set(train.site)}))
         a, b = row[train.filepath].to_numpy(), row[test.filepath].to_numpy()
         seen_by_none, scores = unseen_scores(X[a], hospital[a], y[a])
-        cut_offs[test.site.iloc[0]] = cut_off(hospital[a][seen_by_none], y[a][seen_by_none], scores, sensitivity)
+        cut = lambda aim: cut_off(hospital[a][seen_by_none], y[a][seen_by_none], scores, aim)
+        cut_offs[test.site.iloc[0]] = cut(sensitivity) if np.isscalar(sensitivity) else {aim: cut(aim) for aim in sensitivity}
         return film_scores(X[b], fit_parts(X[a], y[a], film_weights(group[a])))
     return run
 

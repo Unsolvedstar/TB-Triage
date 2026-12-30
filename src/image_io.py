@@ -16,7 +16,7 @@ import io
 from dataclasses import dataclass, field
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 MAX_PIXELS = 80_000_000  # the largest film in our data sets has 21 million
 DEFLATED = b"1.2.840.10008.1.2.1.99"  # marks a DICOM file that is zipped inside, and so can unpack to any size
@@ -111,11 +111,20 @@ def load_dicom(raw: bytes) -> LoadedFilm:
     return LoadedFilm(Image.fromarray(img, mode="L"), "dicom", meta, warnings)
 
 
+def _upright(pil: Image.Image) -> Image.Image:
+    """A phone may store its picture lying on its side, with a note (EXIF) on how to turn it."""
+    try:
+        return ImageOps.exif_transpose(pil)
+    except Exception:  # a damaged note does not make the picture unreadable
+        return pil
+
+
 def load_picture(raw: bytes) -> LoadedFilm:
     pil = Image.open(io.BytesIO(raw), formats=("PNG", "JPEG"))
     _check_size(*pil.size)
     pil.load()
     fmt = (pil.format or "image").lower()
+    pil = _upright(pil)
     if pil.mode in ("I;16", "I;16B", "I", "F"):  # 16-bit PNG exports from some viewers
         image = Image.fromarray(_to_uint8(np.asarray(pil)), mode="L")
     else:

@@ -6,7 +6,7 @@ For each external site, repeatedly draw k confirmed TB + k confirmed not-TB
 "local" films, adapt, and test on the site's remaining films. Methods:
 
   global      the deployed model as is (default threshold)
-  threshold   deployed model, threshold re-tuned on the local films (what the app does today)
+  threshold   deployed model, threshold re-tuned on the local films (as the app did until 30 December 2026)
   local_only  logistic regression trained on the local films alone
   adapted     deployed score + a correction learned from the local films, penalised towards zero,
               i.e. logit = z_global + w.x + b with an L2 penalty on w (so few films barely move it)

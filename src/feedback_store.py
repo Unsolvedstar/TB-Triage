@@ -1,8 +1,8 @@
 """
 SQLite log of every scored film plus the reviewer's confirmed outcome.
 
-This is what lets the app learn from use: confirmed outcomes feed threshold
-re-tuning, drift monitoring and arrival-volume forecasting (src/insights.py).
+Confirmed outcomes show how well the flags do; every scored film counts for drift
+monitoring and arrival-volume forecasting (src/insights.py).
 Only scores, flags and reviewer labels are stored -- never the images.
 """
 import sqlite3

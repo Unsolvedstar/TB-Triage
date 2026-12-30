@@ -115,6 +115,9 @@ def test_fitted_model_scores_films_as_the_recipe_does(hospitals, tiny, tmp_path)
     assert config["training"]["n_train"] == train.sum() and config["training"]["cut_off_from_unseen"] == ["a", "b", "c"]
     flagged = torch.sigmoid(scores).numpy() >= config["triage_threshold"]
     assert flagged[train & (df.label == 1)].mean() >= 0.95 and flagged[train & (df.label == 0)].mean() < 0.3
+    own = config["thresholds"]  # for the shares of TB that a site can choose
+    assert list(own) == ["0.85", "0.9", "0.95", "0.97"] and own["0.95"] == config["triage_threshold"]
+    assert sorted(own.values(), reverse=True) == list(own.values())
 
 
 def test_rsnas_films_count_as_one_hospital_wherever_they_were_downloaded(hospitals, tiny, tmp_path):

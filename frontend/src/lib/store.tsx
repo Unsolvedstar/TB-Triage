@@ -58,8 +58,20 @@ export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {
   return out;
 }
 
-export function acceptable(files: File[]): File[] {
-  return files.filter((f) => ACCEPTED.test(f.name) || f.type.startsWith('image/') || f.type === 'application/dicom');
+/** The table of contents that every PACS export carries. It holds no film. */
+const isDicomdir = (f: File) => f.name === 'DICOMDIR';
+
+/** The films among these files. PACS exports often leave out ".dcm", so a file with any other name counts if it carries DICOM's mark. */
+export async function acceptable(files: File[]): Promise<File[]> {
+  const isFilm = await Promise.all(
+    files.map(
+      async (f) =>
+        !isDicomdir(f) &&
+        (ACCEPTED.test(f.name) || f.type.startsWith('image/') || f.type === 'application/dicom' ||
+          (await f.slice(128, 132).text().catch(() => '')) === 'DICM'),
+    ),
+  );
+  return files.filter((_, i) => isFilm[i]);
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -105,8 +117,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  // At the start, and when somebody has accepted another threshold, perhaps on another computer.
+  const threshold = list?.threshold;
+  useEffect(() => {
     void refreshInfo();
-  }, [refresh, refreshInfo]);
+  }, [threshold, refreshInfo]);
 
   // Poll quickly while films are being scored, slowly otherwise (other reviewers may add films).
   const pending = (list?.counts.queued ?? 0) + (list?.counts.processing ?? 0);
@@ -115,19 +132,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(id);
   }, [pending, refresh]);
 
-  // A finished batch can change the learned threshold.
-  const prevPending = useRef(pending);
-  useEffect(() => {
-    if (prevPending.current > 0 && pending === 0) void refreshInfo();
-    prevPending.current = pending;
-  }, [pending, refreshInfo]);
-
   const uploadFiles = useCallback(
     async (raw: File[]) => {
-      const files = acceptable(raw);
-      const skipped = raw.length - files.length;
+      const files = await acceptable(raw);
+      const others = raw.filter((f) => !isDicomdir(f)).length - files.length;
       if (files.length === 0) {
-        toast('error', 'Nothing to upload', 'Drop PNG, JPEG or DICOM (.dcm) chest films.');
+        toast('error', 'Nothing to upload', 'Drop PNG, JPEG or DICOM chest films.');
         return [];
       }
       const ids: number[] = [];
@@ -142,8 +152,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           void refresh();
         }
         if (ids.length) toast('success', `${ids.length} film${ids.length === 1 ? '' : 's'} added`, 'Scoring in the background.');
-        if (rejected.length || skipped)
-          toast('error', `${rejected.length + skipped} file(s) skipped`, rejected.slice(0, 3).join('\n') || 'Unsupported file type.');
+        if (others) toast('info', `${others} other file${others === 1 ? '' : 's'} left out`, 'Not PNG, JPEG or DICOM.');
+        // Somebody has to read these films another way, so name every one and keep the message until it is closed.
+        if (rejected.length)
+          toast('error', `${rejected.length} film${rejected.length === 1 ? ' was' : 's were'} not added`, rejected.join('\n'), true);
       } catch (e) {
         toast('error', 'Upload failed', (e as Error).message);
       } finally {

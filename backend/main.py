@@ -29,6 +29,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -45,14 +46,13 @@ from src.gradcam import heatmap_rgba
 from src.image_io import UnreadableImage, load_film
 from src.infer import analyze_image, load_model_and_config
 from src.insights import (
-    daily_volume, detect_drift, feedback_agreement, forecast_arrivals, learned_calibration,
-    review_turnaround, score_histogram,
+    daily_volume, detect_drift, feedback_agreement, forecast_arrivals, review_turnaround, score_histogram,
 )
 from src.lung_changes import load_check as load_lung_check
 from src.lung_crop import load_segmentation_model
 from src.ood import load_stats as load_ood_stats
 from src.quality import assess_quality, is_borderline
-from src.recalibrate import MIN_PER_CLASS, recalibrate_threshold
+from src.recalibrate import MIN_PER_CLASS, model_threshold, recalibrate_threshold, tb_films_needed
 from src.worklist import CaseStore
 
 log = logging.getLogger("triage")
@@ -86,8 +86,11 @@ def _load_settings() -> dict:
 
 
 def _save_settings(settings: dict) -> None:
-    _settings_path().parent.mkdir(parents=True, exist_ok=True)
-    _settings_path().write_text(json.dumps(settings, indent=2))
+    path = _settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_suffix(".tmp")
+    new.write_text(json.dumps(settings, indent=2))
+    new.replace(path)  # in one step: half a file would silently bring back the default threshold
 
 
 def _load_everything() -> None:
@@ -203,16 +206,8 @@ def _target_sensitivity() -> float:
     return float(_state.get("config", {}).get("target_sensitivity", 0.95))
 
 
-def _learned() -> dict | None:
-    """Threshold re-tuned from reviewer-confirmed outcomes (None until enough of both classes).
-
-    Only cases scored by the model in service count: another model's scores are on another scale.
-    """
-    return learned_calibration(_store().labeled(_model_version()), _target_sensitivity())
-
-
 def _site_calibration() -> tuple[dict | None, dict | None]:
-    """(calibration in force, calibration made with a different model and therefore not applied)."""
+    """(threshold that a person accepted, threshold accepted for a different model and therefore not applied)."""
     site = _state.get("settings", {}).get("site_calibration")
     if not site:
         return None, None
@@ -222,14 +217,54 @@ def _site_calibration() -> tuple[dict | None, dict | None]:
 
 
 def _threshold_and_source() -> tuple[float, str]:
-    """Priority: explicit site calibration upload > learned from feedback > training default."""
+    """The threshold that a person accepted, otherwise the one the model came with. The app never changes it by itself."""
     site, _ = _site_calibration()
     if site:
-        return site["threshold"], "site"
-    learned = _learned()
-    if learned:
-        return learned["threshold"], "learned"
+        return site["threshold"], site.get("source", "site")
     return _state["config"]["triage_threshold"], "default"
+
+
+# Where a suggested threshold comes from: cases confirmed in the worklist, or films uploaded on the Calibration page.
+SOURCES = ("learned", "site")
+
+
+def _aim() -> float:
+    """The share of TB films to find: what the site chose with its threshold, otherwise the model's own aim."""
+    site, _ = _site_calibration()
+    return site["target_sensitivity"] if site else _target_sensitivity()
+
+
+def _confirmed(source: str) -> tuple[list, float]:
+    """The (label, score) pairs behind a suggestion, and the share of TB films it should find.
+
+    Only scores of the model in service count: another model's scores are on another scale.
+    """
+    if source == "learned":
+        return _store().labeled(_model_version()), _aim()
+    films = _state["settings"].get("uploaded_films", {})
+    if films.get("model_version") != _model_version():
+        return [], _aim()
+    return films["scores"], films["target_sensitivity"]
+
+
+def _suggest(labeled: list, aim: float) -> dict:
+    """Raises ValueError when there are too few films."""
+    return recalibrate_threshold([label for label, _ in labeled], [p for _, p in labeled],
+                                 model_threshold(_state["config"], aim), aim)
+
+
+def _suggestion(source: str) -> dict | None:
+    """The threshold that the site's films suggest, beside the one in use. None while there are too few films."""
+    labeled, aim = _confirmed(source)
+    try:
+        new = _suggest(labeled, aim)
+    except ValueError:
+        return None
+    now, _ = _threshold_and_source()
+    waiting = _store().waiting(_model_version())
+    return {**new, "source": source, "target_sensitivity": aim, "now": feedback_agreement(labeled, now),
+            "waiting": {"films": len(waiting), "flagged_now": sum(p >= now for p in waiting),
+                        "flagged": sum(p >= new["threshold"] for p in waiting)}}
 
 
 # ---------------------------------------------------------------------------
@@ -242,10 +277,12 @@ def _analyze(pil: Image.Image) -> dict:
                              ood_stats=_state.get("ood_stats"), lung_check=_state.get("lung_check"))
 
 
-async def _read(upload: UploadFile) -> bytes:
+# The three requests that take films are plain `def`, not `async def`. FastAPI then runs them in a thread
+# of their own, and the app keeps answering other readers while films are opened and scored.
+def _read(upload: UploadFile) -> bytes:
     if (upload.size or 0) > MAX_UPLOAD_BYTES:
         raise UnreadableImage(f"Larger than {MAX_UPLOAD_BYTES // 2**20} MB")
-    return await upload.read()
+    return upload.file.read()
 
 
 def _intake(raw: bytes, filename: str, is_sample: bool = False) -> int:
@@ -313,9 +350,8 @@ class ModelInfo(BaseModel):
     lung_check_enabled: bool
     active_threshold: float
     threshold_source: str
-    site_calibration: dict | None
-    stale_site_calibration: dict | None = None  # made with a different model, so not applied
-    learned_calibration: dict | None
+    site_calibration: dict | None  # the threshold that a person accepted, and the films behind it
+    stale_site_calibration: dict | None = None  # accepted for a different model, so not applied
     external_validation: dict | None
 
 
@@ -420,7 +456,6 @@ def model_info():
         threshold_source=source,
         site_calibration=_site_calibration()[0],
         stale_site_calibration=_site_calibration()[1],
-        learned_calibration=_learned(),
         external_validation=_external_summary(),
     )
 
@@ -436,36 +471,63 @@ def model_card():
 
 
 @app.post("/api/recalibrate")
-async def recalibrate(
+def recalibrate(
     tb_files: list[UploadFile] = File(...),
     normal_files: list[UploadFile] = File(...),
     target_sensitivity: float = Form(0.95),
 ):
-    """Re-tune the flagging threshold on this site's own confirmed TB / normal films."""
+    """Score this site's own confirmed TB / normal films. They suggest a threshold; accept_threshold() puts it into use."""
     _require_model()
-    y_true, y_prob, skipped = [], [], 0
+    scores, skipped = [], 0
     for label, uploads in ((1, tb_files), (0, normal_files)):
         for upload in uploads:
             try:
-                film = load_film(await _read(upload), upload.filename or "")
+                film = load_film(_read(upload), upload.filename or "")
             except UnreadableImage:
                 skipped += 1
                 continue
-            y_prob.append(_analyze(film.image)["tb_probability"])
-            y_true.append(label)
+            scores.append((label, _analyze(film.image)["tb_probability"]))
     try:
-        result = recalibrate_threshold(y_true, y_prob, target_sensitivity)
+        _suggest(scores, target_sensitivity)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    result.update(target_sensitivity=target_sensitivity, calibrated_at=time.time(), skipped=skipped,
-                  model_version=_model_version())
-    _state["settings"]["site_calibration"] = result
+    _state["settings"]["uploaded_films"] = {"scores": scores, "target_sensitivity": target_sensitivity,
+                                            "model_version": _model_version()}
     _save_settings(_state["settings"])
-    return result
+    return {**_suggestion("site"), "skipped": skipped}
 
 
 @app.delete("/api/recalibrate", status_code=204)
-def reset_recalibration():
+def discard_uploaded_films():
+    """Forget the scores of the uploaded films, and with them the threshold they suggest."""
+    _state.get("settings", {}).pop("uploaded_films", None)
+    _save_settings(_state.get("settings", {}))
+
+
+class AcceptIn(BaseModel):
+    source: Literal["learned", "site"]
+    threshold: float  # as the person saw it
+    accepted_by: str | None = None
+
+
+@app.put("/api/threshold", status_code=204)
+def accept_threshold(body: AcceptIn):
+    """Put a suggested threshold into use."""
+    _require_model()
+    new = _suggestion(body.source)
+    if new is None or abs(new["threshold"] - body.threshold) > 1e-9:
+        raise HTTPException(409, "The suggestion has changed in the meantime. Look at the new one first.")
+    settings = _state["settings"]
+    settings["site_calibration"] = {k: v for k, v in new.items() if k not in ("now", "waiting")} | {
+        "calibrated_at": time.time(), "accepted_by": body.accepted_by, "model_version": _model_version()}
+    if body.source == "site":
+        settings.pop("uploaded_films")
+    _save_settings(settings)
+
+
+@app.delete("/api/threshold", status_code=204)
+def reset_threshold():
+    """Back to the threshold the model came with."""
     _state.get("settings", {}).pop("site_calibration", None)
     _save_settings(_state.get("settings", {}))
 
@@ -474,14 +536,14 @@ def reset_recalibration():
 # worklist
 # ---------------------------------------------------------------------------
 @app.post("/api/cases", response_model=UploadResult)
-async def upload_cases(files: list[UploadFile] = File(...)):
+def upload_cases(files: list[UploadFile] = File(...)):
     _require_model()
     created, rejected = [], []
     threshold, _ = _threshold_and_source()
     for upload in files:
         name = upload.filename or "film"
         try:
-            case_id = _intake(await _read(upload), name)
+            case_id = _intake(_read(upload), name)
         except UnreadableImage as e:
             rejected.append({"filename": name, "error": str(e)})
             continue
@@ -530,9 +592,11 @@ def export_cases():
                 "reviewed", "note", "model_version", "sample", "lung_changes"])
     for r in _store().all():
         c = _case_out(r, threshold)
+        # A film without a score is not "not flagged": leave the cells empty.
+        score, flagged, borderline = (f"{c.probability:.4f}", c.flagged, c.borderline) if c.status == "done" else ("", "", "")
         w.writerow([c.id, time.strftime("%Y-%m-%d %H:%M", time.localtime(c.created_at)), _cell(c.filename),
-                    _cell(c.patient_id), _cell(c.accession), "" if c.probability is None else f"{c.probability:.4f}",
-                    f"{threshold:.4f}", source, c.flagged, c.borderline, c.unfamiliar, _cell("; ".join(c.warnings)),
+                    _cell(c.patient_id), _cell(c.accession), score,
+                    f"{threshold:.4f}", source, flagged, borderline, c.unfamiliar, _cell("; ".join(c.warnings)),
                     {1: "TB", 0: "Not TB"}.get(c.review_label, ""), _cell(c.reviewer),
                     "" if c.reviewed_at is None else time.strftime("%Y-%m-%d %H:%M", time.localtime(c.reviewed_at)),
                     _cell(c.review_note), c.model_version or "", c.is_sample, c.lung_changes])
@@ -596,7 +660,8 @@ def delete_case(case_id: int):
 # ---------------------------------------------------------------------------
 @app.get("/api/insights")
 def insights():
-    """What the app has learned from use: feedback agreement, drift, volume, turnaround."""
+    """How the app does in use: agreement with reviewers, drift, volume, turnaround, and the thresholds that
+    the site's confirmed films suggest."""
     store = _store()
     scans = store.scans()
     labeled = store.labeled(_model_version() if "config" in _state else None)
@@ -609,8 +674,9 @@ def insights():
         "agreement": None,
         "drift": detect_drift(scans),
         "arrival_forecast": forecast_arrivals(scans),
-        "labels_needed_to_learn": max(0, MIN_PER_CLASS - min(n_tb, n_normal)),
         "labeled": {"tb": n_tb, "not_tb": n_normal},
+        "needed": {"tb": tb_films_needed(_aim()), "not_tb": MIN_PER_CLASS},  # before they suggest a threshold
+        "suggestions": [],
         "daily_volume": daily_volume(real, days=30),
         "score_histogram": score_histogram(real),
         "turnaround": None,
@@ -620,7 +686,8 @@ def insights():
         out.update(threshold_source=source, threshold=threshold,
                    agreement=feedback_agreement(labeled, threshold),
                    drift=detect_drift(scans, threshold=threshold),
-                   turnaround=review_turnaround(real, threshold))
+                   turnaround=review_turnaround(real, threshold),
+                   suggestions=[s for s in map(_suggestion, SOURCES) if s])
     return out
 
 
@@ -683,7 +750,7 @@ class TriageResult(BaseModel):
 
 
 @app.post("/api/triage", response_model=list[TriageResult])
-async def triage(files: list[UploadFile] = File(...), log: bool = True):
+def triage(files: list[UploadFile] = File(...), log: bool = True):
     """Synchronous scoring of a batch, returned inline. With log=true each film is
     also recorded in the worklist (scan_id = case id) so /api/feedback can label it."""
     _require_model()
@@ -692,7 +759,7 @@ async def triage(files: list[UploadFile] = File(...), log: bool = True):
     for upload in files:
         name = upload.filename or "image.png"
         try:
-            film = load_film(await _read(upload), name)
+            film = load_film(_read(upload), name)
         except UnreadableImage:
             continue
         warnings = assess_quality(film.image) + film.warnings
@@ -716,7 +783,7 @@ async def triage(files: list[UploadFile] = File(...), log: bool = True):
             borderline=is_borderline(p, threshold), unfamiliar=result.get("unfamiliar"),
             ood_distance=result.get("ood_distance"),
             lung_changes=None if p >= threshold else result.get("lung_changes"), quality_warnings=warnings,
-            site_calibrated=threshold_source == "site", threshold_source=threshold_source, scan_id=scan_id,
+            site_calibrated=threshold_source != "default", threshold_source=threshold_source, scan_id=scan_id,
             original_image=_to_data_url(film.image.convert("RGB")), overlay_image=_to_data_url(Image.fromarray(overlay)),
         ))
     if not results:

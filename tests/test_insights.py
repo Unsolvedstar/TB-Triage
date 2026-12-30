@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from src.feedback_store import FeedbackStore
-from src.insights import detect_drift, feedback_agreement, forecast_arrivals, learned_calibration
+from src.insights import detect_drift, feedback_agreement, forecast_arrivals
 
 
 def test_store_roundtrip_and_overwrite(tmp_path):
@@ -16,13 +16,6 @@ def test_store_roundtrip_and_overwrite(tmp_path):
         store.add_feedback(999, 1)
     with pytest.raises(ValueError):
         store.add_feedback(sid, 2)
-
-
-def test_learned_calibration_needs_enough_labels():
-    assert learned_calibration([]) is None
-    assert learned_calibration([(1, 0.9)] * 5 + [(0, 0.1)] * 5) is None
-    out = learned_calibration([(1, 0.5 + i / 100) for i in range(20)] + [(0, i / 100) for i in range(20)])
-    assert out["sensitivity"] >= 0.95
 
 
 def test_feedback_agreement():

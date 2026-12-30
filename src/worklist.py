@@ -5,8 +5,8 @@ queued -> processing -> done (or error), and then gets a reviewer outcome.
 SQLite file (default data/worklist.db) plus a per-case folder of display
 images under data/cases/<id>/. Both stay on this machine; nothing is sent
 anywhere. Sample films (the built-in demo set) are stored like any other case
-but flagged `is_sample`, and are excluded from the learning signals (learned
-threshold, drift, volume forecast) so demo clicks never retune a real site.
+but flagged `is_sample`, and are excluded from the learning signals (suggested
+threshold, drift, volume forecast) so demo clicks never count at a real site.
 
 `scans()` and `labeled()` deliberately mirror src/feedback_store.FeedbackStore,
 so src/insights.py works on either store.
@@ -223,7 +223,7 @@ class CaseStore:
         """(label, probability) for every reviewed, scored, non-sample case.
 
         With `model_version`, only cases scored by that model: probabilities from different models
-        are on different scales, so a threshold must be learned from one model's scores.
+        are on different scales, so a threshold must come from one model's scores.
         """
         sql = ("SELECT review_label, probability FROM cases WHERE review_label IS NOT NULL "
                "AND status = 'done' AND is_sample = 0")
@@ -234,3 +234,10 @@ class CaseStore:
         with self._conn() as c:
             rows = c.execute(sql, args).fetchall()
         return [(r["review_label"], r["probability"]) for r in rows]
+
+    def waiting(self, model_version: str) -> list[float]:
+        """Probabilities of the films this model scored that no reviewer has signed off (no samples)."""
+        with self._conn() as c:
+            rows = c.execute("SELECT probability FROM cases WHERE review_label IS NULL AND status = 'done' "
+                             "AND is_sample = 0 AND model_version = ?", (model_version,)).fetchall()
+        return [r["probability"] for r in rows]

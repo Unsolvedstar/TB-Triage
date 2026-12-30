@@ -127,3 +127,27 @@ def test_only_the_first_frame_of_a_multi_frame_dicom_is_read():
         ds.PixelData += bytes(reversed(ds.PixelData))  # bright on the other side
 
     assert np.array_equal(np.asarray(load_film(_altered(add_frame), "x.dcm").image), np.asarray(load_film(make_dicom_bytes(), "x.dcm").image))
+
+
+def _jpeg_on_its_side(note: bytes | None = None) -> bytes:
+    """A picture with a white left half, stored turned a quarter to the left as a phone does, with the note to turn it back."""
+    upright = Image.new("L", (120, 200), 0)
+    upright.paste(255, (0, 0, 60, 200))
+    exif = Image.Exif()
+    exif[274] = 6
+    buf = io.BytesIO()
+    upright.rotate(90, expand=True).save(buf, format="JPEG", exif=exif if note is None else note)
+    return buf.getvalue()
+
+
+def test_phone_picture_on_its_side_is_turned_upright():
+    film = load_film(_jpeg_on_its_side(), "photo.jpg")
+    assert film.source_format == "jpeg"
+    assert film.image.size == (120, 200)
+    pixels = np.asarray(film.image.convert("L"))
+    assert pixels[:, :50].mean() > 200 and pixels[:, 70:].mean() < 50
+
+
+def test_damaged_turning_note_does_not_make_a_picture_unreadable():
+    film = load_film(_jpeg_on_its_side(b"Exif\x00\x00MM\x00*\xff\xff\xff\xff\x00"), "photo.jpg")
+    assert film.image.size == (200, 120)

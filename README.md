@@ -105,7 +105,8 @@ TBX11K. At the outside hospitals it is far better.
   their own.** At the default one v3 flags 92% and 85% of those without TB (v2.1: 74%
   and 65%), although it ranks them better than v2.1 does (experiment 3).
 - **The model file is larger:** 173 MB instead of 28 MB. The app is not slower: with
-  either model it needs about 0.7 seconds per film on an 8-core laptop.
+  either model, scoring takes about 0.7 seconds per film on an 8-core laptop. With
+  receiving included, 138 full-size films (20 megapixels each) took 145 seconds.
 - **RAD-DINO is shared for research only.** Its licence (MIT) allows any use, but its
   makers say it is not meant for clinical practice. Settle that with them before
   clinical or commercial use.
@@ -267,7 +268,7 @@ kept as `models/best_model_augmented_shenzhen.pt`.
 
 Experiments 1 to 10 were made with v2 and v2.1, and "deployed" there means one of
 those two. Where v3 was measured as well, its result is added. Experiment 11 led
-to v3. Everything runs through the same pipeline as the app. Scripts are in
+to v3, and experiment 12 uses v3. Everything runs through the same pipeline as the app. Scripts are in
 `scripts/research/`, results (CSV and figures) in `outputs/research/`, unit tests
 in `tests/test_research.py`. Lists of single films and figures that show films are
 not on GitHub; the scripts make them again.
@@ -282,6 +283,8 @@ not on GitHub; the scripts make them again.
 - The low-resolution warning now fires below 512 px instead of 200 px (experiment 3).
 - Films that are not flagged as TB can get a "Lung changes" label from a second
   check (experiment 9). It never changes a TB score or flag.
+- The app no longer changes its threshold by itself. It suggests one, by a rule that
+  finds the TB it aims for, and a person accepts it (experiment 12).
 
 **Main findings**
 
@@ -300,10 +303,14 @@ not on GitHub; the scripts make them again.
   film's corners.
 - **Shortcut check:** v2's TBX11K accuracy survives matching on those corners.
 - **Local adaptation:** with v2, a local correction beats a threshold-only re-tune
-  once a site has about 20 confirmed films per class. With v3 the re-tune the app
-  does already leaves 18% false alarms at Montgomery and 19% in New Delhi, against 62%
+  once a site has about 20 confirmed films per class. With v3 a threshold-only re-tune
+  already leaves 18% false alarms at Montgomery and 19% in New Delhi, against 62%
   and 81% with v2.1. At Montgomery v3's default cut-off does better still, with 4%
   (experiment 4).
+- **A threshold from a site's own films has to allow for the films it has not seen.**
+  The app's first rule aimed at 95% of TB and found 92%, or 80% where only flagged
+  patients were ever tested for TB. The rule it uses now finds 95%, and 92% in that worst
+  case (experiment 12).
 - **A third external site (DA/DB, New Delhi) reversed the v1/v2 ranking.** v1
   scores 0.875 and v2.1 0.692; v3 scores 0.950. The v2.x scores track sharpness
   there, but softening the films does not lower them (experiment 7).
@@ -508,8 +515,8 @@ Figures: `shortcut_stress.png`, `shortcut_stress_v2.1_v3.png`.
 **Method.** A simulated site confirms k TB and k non-TB films, then takes one
 of three approaches:
 
-- **(a) Threshold only:** re-tune the threshold. This is what the app does
-  today.
+- **(a) Threshold only:** re-tune the threshold. This is what the app did when
+  this was measured. Experiment 12 has the rule it uses now.
 - **(b) Local correction:** fit a small correction on top of the deployed
   score. The logit becomes the deployed logit plus a local linear term on the
   backbone features, with shrinkage chosen by inner cross-validation.
@@ -549,9 +556,9 @@ per k.
   local fit learns the site's shortcut within a handful of films. That is the
   risk of local adaptation. Confirm films acquired the same way for both
   classes. The figure (`site_adaptation.png`) carries this caveat.
-- **The app does not do (b) yet**; it only re-tunes the threshold.
+- **The app does not do (b)**; it only suggests a threshold.
 - **v2.1 needs more than a new threshold too.** With its stored scores and the
-  app's own re-tuning on 20 films per class (200,000 draws), it catches 91% of TB at
+  app's re-tuning of that time on 20 films per class (200,000 draws), it catches 91% of TB at
   both hospitals, but flags 62% and 81% of the other films.
 - **With v3 (experiment 11) a new threshold goes much further.** The same re-tuning
   catches 91% of TB at both hospitals and flags 18% of the other films at Montgomery
@@ -1146,6 +1153,72 @@ photographed films, even at three times the weight.
 **Decision: in the app as v3.** Its results on the internal test films and the
 altered films are in the "v3" section above.
 
+### 12. What threshold should a site's own films suggest? (`site_threshold.py`)
+
+**Why.** Until 30 December 2026 the app changed its threshold by itself once 20 TB
+films and 20 others were confirmed. It took the highest threshold that found 95% of
+those TB films. That finds too few of the next ones (experiment 4).
+
+**Method.** Each of the five hospitals of experiment 11 is left out of training in
+turn, and the others set the threshold that the model starts with there. Then films of
+that hospital are confirmed, and the app's own function works out a threshold from
+them. It is judged on all films of the hospital.
+
+- **Fair:** the confirmed films are a random sample (300 draws).
+- **Worst case:** only flagged patients are ever tested for TB, five at a time, and
+  somebody accepts every new threshold (20 runs).
+
+**The rule now** (`src/recalibrate.py`)
+
+1. Of the k confirmed TB films, take the r-th lowest score, r = floor((k + 1)(1 - aim)).
+   For an aim of 95% that is the lowest of 20 scores, or the second lowest of 40. The
+   next TB film reaches it with a chance of at least 95%.
+2. Go only half-way there from the model's own threshold for that aim, on the log-odds
+   scale. The start is always the model's own threshold, never the one accepted last, so
+   repeated changes do not add up.
+
+**Results** (aim 95%, mean of the five hospitals; TB films found, other films flagged):
+
+| Confirmed TB films | none | 20 | 40 | 100 |
+|---|---|---|---|---|
+| The model's own threshold | 95%, 23% | | | |
+| The rule before | | 92%, 16% | 93%, 18% | 94%, 21% |
+| **The rule now** | | **95%, 21%** | **95%, 20%** | **95%, 18%** |
+| The rule before, TB found in an unlucky draw\* | | 81% | 87% | 90% |
+| **The rule now**, the same\* | | 92% | 93% | 93% |
+
+\* One draw in 20 finds less than this.
+
+| Worst case: confirmed TB films | 20 | 40 | 100 | 200 | 400 |
+|---|---|---|---|---|---|
+| The rule before, TB found | 88% | 87% | 85% | 82% | 80% |
+| **The rule now**, TB found | **93%** | **93%** | **92%** | **92%** | **92%** |
+
+**What this shows**
+
+- **The rule now meets its aim, and not only at 95%.** With the fewest films it finds
+  85%, 91%, 95% and 97% of TB for aims of 85%, 90%, 95% and 97%.
+- **It cannot run away.** In the worst case the rule before loses more TB with every
+  round of confirmed films. The rule now stops at 92% (88% at Shenzhen, the lowest).
+- **With few films that costs false alarms:** 21% instead of 16% with 20 TB films. With
+  100 it is the other way round, 18% instead of 21%.
+- **A threshold of its own does not help every site.** With the model in the app and 20
+  confirmed TB films, false alarms in New Delhi fall from 50% to 36%, and 98% of TB is
+  found instead of 100%. At Montgomery they rise from 4% to 12%, for 92% of TB instead of
+  91%. That is one reason why the app only shows what a suggestion would change.
+
+**Caveats**
+
+- Half-way was the first step tried, but on the same five hospitals, which had also
+  helped to choose v3. The numbers may flatter the rule a little.
+- Two other rules were dropped: a step that grows with the number of films (84% of TB
+  found in the worst case), and a threshold that never goes above the model's own (safe,
+  but no fewer false alarms).
+- A hospital's films stand for its patients here, and every confirmed outcome is right.
+
+**Decision: in the app since 30 December 2026.** The app suggests the threshold, and a
+person accepts it.
+
 ## Dataset (v1)
 
 [`tawsifurrahman/tuberculosis-tb-chest-xray-dataset`](https://www.kaggle.com/datasets/tawsifurrahman/tuberculosis-tb-chest-xray-dataset)
@@ -1609,11 +1682,14 @@ Set `TRIAGE_DATA_DIR` to keep the worklist somewhere other than `data/`
 #### Screens
 
 - **Worklist** (`#/worklist`): the reading queue. Drag films or whole folders
-  anywhere onto the window (PNG, JPEG or DICOM). They show as "Scoring" and
-  move into place as the background worker finishes them. Filters: *To review*,
-  *Priority*, *Done*, *All*. Sort by score or by arrival. Each case shows the
-  score against the threshold, why it is ranked where it is (Priority,
-  Borderline, Unfamiliar image, Check image quality) and the DICOM study
+  anywhere onto the window (PNG, JPEG or DICOM). A DICOM file needs no `.dcm` in
+  its name, because PACS exports often leave it out. Films the app refuses are all
+  named in a message that stays until it is closed. The others show as "Scoring" and
+  move into place as the background worker finishes them. A film that could not be
+  scored goes to the top of *To review*, for a reader to judge without a score.
+  Filters: *To review*, *Priority*, *Done*, *All*. Sort by score or by arrival.
+  Each case shows the score against the threshold, why it is ranked where it is
+  (Priority, Borderline, Unfamiliar image, Check image quality) and the DICOM study
   details. Films that are not flagged can also carry a "Lung changes" label (see
   "Second check" below), which does not move them in the queue. The viewer has
   wheel zoom about the cursor, drag to pan, an adjustable heatmap registered on
@@ -1629,13 +1705,14 @@ Set `TRIAGE_DATA_DIR` to keep the worklist somewhere other than `data/`
   films received today, median time from arrival to sign-off (priority vs
   routine), agreement with reviewers. Charts: 30-day volume (routine vs
   priority) and the score distribution coloured by reviewer outcome with the
-  threshold marked. Both have a table view. Also threshold learning, drift and a
+  threshold marked. Both have a table view. Also the suggested threshold, drift and a
   backlog forecast. If the active threshold flags more than half of all films, a
   warning says that triage is doing little at this site.
-- **Calibration** (`#/calibration`): the active threshold and where it came from,
-  site calibration from at least 20 confirmed TB and 20 confirmed normal films,
-  reviewer name, CSV export, re-score everything with the current model, and
-  remove sample films.
+- **Calibration** (`#/calibration`): the active threshold, where it came from and
+  who accepted it. A suggested threshold appears beside it, with the confirmed films
+  and the waiting films that each of the two flags. It is used only when someone
+  accepts it. Also site calibration from uploaded films, reviewer name, CSV export,
+  re-score everything with the current model, and remove sample films.
 - **Model card** (`#/model`): intended use, how it works, measured performance
   with 95% confidence intervals on the internal test split and on each external
   site, flag rates per subgroup, results of the second check, training data, and
@@ -1670,7 +1747,9 @@ to be able to reopen a case:
   review label, note, reviewer and timestamps, and the model version that scored it.
 - `data/cases/<id>/`: the film as received (8-bit grayscale PNG, longest side
   capped at 2048 px), the heatmap and the model's input crop.
-- `data/settings.json`: the site calibration, so it survives a restart.
+- `data/settings.json`: the threshold somebody accepted, with when and by whom, and
+  the scores of uploaded films whose suggestion is still open. No films or names of
+  patients.
 
 From DICOM only patient ID, accession number, study date, modality, view,
 sex and age are kept. **Patient names are never read.** All of this is local
@@ -1715,17 +1794,22 @@ project does not use (`ImageMath`, CVE-2026-137940). It had no fix yet.
 These features address the finding above that thresholds and scores do not
 transfer between sites:
 
-- **Site calibration** (`src/recalibrate.py`, `/api/recalibrate`): upload at
-  least 20 confirmed TB and 20 confirmed normal films from your own clinic and
-  the flag threshold is re-tuned to the target sensitivity. It is saved to
-  `data/settings.json`. The reported sensitivity/specificity are in-sample, so
-  optimistic.
-- **Learning from reviews** (`src/worklist.py`, `src/insights.py`): every sign-off
-  is a label. Once there are 20 confirmed cases of each class the threshold
-  re-tunes itself. Priority: explicit site calibration, then the learned
-  threshold, then the training default. Sample films never count. Only
-  reviewed films carry labels, so the learned threshold inherits any bias in
-  what gets reviewed. The network weights are not updated.
+- **A threshold of the site's own** (`src/recalibrate.py`): films with a known
+  outcome suggest one. They come from the worklist, where every sign-off is a label,
+  or from films uploaded on the Calibration page. Either way it takes at least 20
+  confirmed TB and 20 confirmed normal films, and 33 TB films to aim at 97% of TB.
+  Sample films never count. The network weights are not updated.
+- **The app never changes its threshold by itself.** A person compares the suggested
+  one with the one in use and accepts it (`PUT /api/threshold`). If newly confirmed
+  films have changed the number in the meantime, the app refuses and shows the new one.
+  After a change of model it goes back to the model's own threshold until someone
+  accepts another.
+- **How the threshold is worked out**, and how well that does: experiment 12. Until
+  30 December 2026 the app used another rule and applied it by itself. Repeat a site
+  calibration from before then.
+- **What is missing from the films is missing from the suggestion.** If only flagged
+  patients are tested for TB, the ones the app missed never show up, and the suggested
+  threshold is too high. The page says so whenever it suggests a higher one.
 - **Drift monitor**: re-flags the latest 50 films and the 50 before them at
   the *current* threshold from their stored scores and alerts on a shift of 15
   points or more. Because both windows use one threshold, a threshold change
@@ -1782,6 +1866,7 @@ scripts/research/                     # experiments behind the "Research" sectio
   shortcut_stress.py                  #   score change under compression, writing, markers, borders, photographing
   resolution_curve.py                 #   score drift as films shrink below training resolution
   site_adaptation.py                  #   local threshold vs local correction vs local-only model, by films per class
+  site_threshold.py                   #   does the threshold that a site's own films suggest find the TB it aims for?
   source_mix_probe.py                 #   probe refitted on other training mixes / with low-resolution copies
   sharpness_by_class.py               #   are TB films sharper/softer than non-TB films within each training source?
   sharpness_stress.py                 #   every probe on sharpened / processed / 256-px validation films (selection rule)
@@ -1810,8 +1895,8 @@ src/gradcam.py                     # heatmaps: the parts' TB scores for v3, Grad
 src/infer.py                        # single-image inference CLI
 src/quality.py, src/ood.py          # input-quality checks, feature-space OOD detector
 src/lung_changes.py                 # second check: labels films that are not flagged as TB but do not look healthy
-src/recalibrate.py                  # per-site threshold recalibration
-src/feedback_store.py, src/insights.py # reviewer-feedback log; learned threshold, drift, volume forecast
+src/recalibrate.py                  # the threshold that a site's own confirmed films suggest
+src/feedback_store.py, src/insights.py # reviewer-feedback log; agreement with reviewers, drift, volume forecast
 backend/main.py, frontend/          # FastAPI worklist API + background scorer, React/TypeScript app
 app/streamlit_app.py                 # interactive triage demo
 models/                               # best_model.pt + config.json, lung_changes.json, segmentation_model.pt + segmentation_config.json

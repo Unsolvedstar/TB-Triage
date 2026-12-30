@@ -2,6 +2,12 @@
   "architecture": "rad_dino",
   "triage_threshold": 0.18055161063720973,
   "target_sensitivity": 0.95,
+  "thresholds": {
+    "0.85": 0.5278562654261497,
+    "0.9": 0.31767840332499525,
+    "0.95": 0.18055161063720973,
+    "0.97": 0.13686280677096718
+  },
   "training": {
     "method": "part_probe",
     "directions": 96,

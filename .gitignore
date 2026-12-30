@@ -33,7 +33,7 @@ models/candidates/
 # "db*" also covers the -journal and -wal files that SQLite keeps beside its database
 data/worklist.db*
 data/cases/
-data/settings.json
+data/settings.*
 tb_triage_worklist*.csv
 outputs/_upload*
 *.dcm

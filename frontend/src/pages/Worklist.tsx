@@ -10,15 +10,18 @@ import { useApp } from '../lib/store';
 type Filter = 'todo' | 'priority' | 'all' | 'reviewed' | 'pending';
 type Sort = 'priority' | 'newest' | 'oldest';
 
+/** Ready for a reader. That includes a film that could not be scored: nothing else will look at it. */
+const isReady = (c: Case) => c.status === 'done' || c.status === 'error';
+
 const FILTERS: { id: Filter; label: string; test: (c: Case) => boolean }[] = [
-  { id: 'todo', label: 'To review', test: (c) => c.status === 'done' && c.review_label === null },
+  { id: 'todo', label: 'To review', test: (c) => isReady(c) && c.review_label === null },
   { id: 'priority', label: 'Priority', test: (c) => c.status === 'done' && c.flagged && c.review_label === null },
   { id: 'reviewed', label: 'Done', test: (c) => c.review_label !== null },
   { id: 'all', label: 'All', test: () => true },
-  { id: 'pending', label: 'Scoring', test: (c) => c.status !== 'done' },
+  { id: 'pending', label: 'Scoring', test: (c) => !isReady(c) },
 ];
 
-const STATUS_ORDER: Record<Case['status'], number> = { done: 0, processing: 1, queued: 2, error: 3 };
+const STATUS_ORDER: Record<Case['status'], number> = { error: 0, done: 1, processing: 2, queued: 3 };
 
 function sortCases(cases: Case[], sort: Sort): Case[] {
   const out = [...cases];
@@ -135,7 +138,7 @@ export function Worklist({ caseId, onSelect }: { caseId: number | null; onSelect
           </div>
           <p className="subtle" style={{ fontSize: 12.5 }}>
             Sample films come from a US tuberculosis screening programme that the TB model never trained on (Montgomery County set, National
-            Library of Medicine). They are marked "Sample" and never used to tune the site threshold.
+            Library of Medicine). They are marked "Sample" and never used to suggest a threshold.
           </p>
           <HiddenFileInput inputRef={fileRef} onFiles={uploadFiles} />
         </div>
@@ -315,7 +318,7 @@ function CasePanel({
 
   const review = useCallback(
     async (label: 0 | 1 | null) => {
-      if (c.status !== 'done' || saving) return;
+      if (!isReady(c) || saving) return;
       setSaving(true);
       try {
         await api.review(c.id, label, label === null ? null : note.trim() || null, reviewer.trim() || null);
@@ -374,7 +377,7 @@ function CasePanel({
               {Math.abs(margin) < 0.005
                 ? 'At the threshold.'
                 : `${(Math.abs(margin) * 100).toFixed(1)} points ${margin > 0 ? 'above' : 'below'} the ${
-                    source === 'site' ? 'site-calibrated' : source === 'learned' ? 'review-learned' : 'default'
+                    source === 'default' ? 'default' : "site's own"
                   } threshold.`}{' '}
               The heatmap shows which regions raised the TB score; it is not a lesion outline.
             </p>
@@ -389,7 +392,10 @@ function CasePanel({
             )}
           </>
         ) : c.status === 'error' ? (
-          <div className="banner critical"><Icon name="xCircle" /> <span>Could not score this film. {c.error}</span></div>
+          <div className="banner critical">
+            <Icon name="xCircle" />
+            <span><b>Could not score this film.</b> It has no TB score, so read it yourself. ({c.error})</span>
+          </div>
         ) : (
           <div className="banner info"><span className="spinner" /> <span>{c.status === 'queued' ? 'Waiting to be scored…' : 'Scoring…'}</span></div>
         )}
@@ -416,10 +422,10 @@ function CasePanel({
       <div className="case-section">
         <h3>Reviewer outcome</h3>
         <div className="review-buttons">
-          <button className="btn review-btn tb" aria-pressed={c.review_label === 1} disabled={c.status !== 'done' || saving} onClick={() => void review(1)}>
+          <button className="btn review-btn tb" aria-pressed={c.review_label === 1} disabled={!isReady(c) || saving} onClick={() => void review(1)}>
             TB confirmed <kbd>T</kbd>
           </button>
-          <button className="btn review-btn not-tb" aria-pressed={c.review_label === 0} disabled={c.status !== 'done' || saving} onClick={() => void review(0)}>
+          <button className="btn review-btn not-tb" aria-pressed={c.review_label === 0} disabled={!isReady(c) || saving} onClick={() => void review(0)}>
             Not TB <kbd>N</kbd>
           </button>
         </div>
@@ -437,7 +443,7 @@ function CasePanel({
           </p>
         ) : (
           <p className="subtle" style={{ fontSize: 12.5 }}>
-            Confirmed outcomes tune the site threshold once 20 of each are recorded.{!reviewer && ' Set your name under Calibration to sign reviews.'}
+            Once 20 of each are confirmed, the app suggests a threshold for this site.{!reviewer && ' Set your name under Calibration to sign reviews.'}
           </p>
         )}
       </div>

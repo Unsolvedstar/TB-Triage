@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 from PIL import Image
+from scipy.special import expit
+from scipy.stats import norm
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "scripts" / d) for d in ("research", "")]
 
@@ -22,6 +24,7 @@ import shortcut_stress as ss  # noqa: E402
 import silicosis_check as sc  # noqa: E402
 import silicosis_pilot as sp  # noqa: E402
 import site_adaptation as sa  # noqa: E402
+import site_threshold as th  # noqa: E402
 
 
 def test_fit_offset_logreg_learns_a_correction_on_top_of_the_global_logit():
@@ -359,3 +362,13 @@ def test_women_are_compared_with_men_of_the_same_diagnosis_only():
     unequal = pd.concat([people("ill", "F", 20, 10), people("ill", "M", 20, 5), people("well", "F", 9, 9), people("ill", "O", 5, 5)])
     ratio, p = rs.women_against_men(unequal, ["group"])
     assert ratio == pytest.approx(3) and p == pytest.approx(0.1971, abs=1e-4)
+
+
+def test_site_threshold_tells_a_rule_that_meets_its_aim_from_one_that_does_not():
+    """A made-up hospital whose TB scores are N(0, 1) as log-odds. The model's own threshold finds 95% of them."""
+    rng = np.random.default_rng(0)
+    hospital = {"made up": (expit(rng.normal(size=2000)), expit(rng.normal(-3, size=2000)), {0.95: expit(norm.ppf(0.05))})}
+    fair = th.fair(hospital, aims=(0.95,), sizes=(20,)).set_index("rule").tb_found
+    assert fair["before"] < 0.93 and fair["now"] == pytest.approx(0.95, abs=0.015) and fair["start"] == pytest.approx(0.95, abs=0.015)
+    worst = th.worst(hospital, runs=5, marks=(20, 200)).set_index(["rule", "tb_films"]).tb_found
+    assert worst["before", 200] < worst["before", 20] < 0.9 < worst["now", 200]

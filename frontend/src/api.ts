@@ -7,8 +7,21 @@ export interface Calibration {
   n_tb: number;
   n_normal: number;
   target_sensitivity?: number;
+  /** Films uploaded for it ("site") or cases confirmed in the worklist ("learned"). */
+  source?: 'learned' | 'site';
   calibrated_at?: number;
-  skipped?: number;
+  accepted_by?: string | null;
+  model_version?: string;
+}
+
+/** A threshold that the site's own films suggest, and what it changes. It is not in use until somebody accepts it. */
+export interface Suggestion extends Calibration {
+  source: 'learned' | 'site';
+  target_sensitivity: number;
+  /** The threshold in use, on the same films. */
+  now: { sensitivity: number; specificity: number };
+  /** Films that no reviewer has signed off yet. */
+  waiting: { films: number; flagged_now: number; flagged: number };
 }
 
 export interface ExternalSummary {
@@ -30,10 +43,10 @@ export interface ModelInfo {
   lung_check_enabled: boolean;
   active_threshold: number;
   threshold_source: ThresholdSource;
+  /** The threshold that somebody accepted for this site. */
   site_calibration: Calibration | null;
-  /** A site calibration made with a different model: kept for reference, not applied. */
-  stale_site_calibration?: (Calibration & { model_version?: string; calibrated_at?: number }) | null;
-  learned_calibration: Calibration | null;
+  /** Accepted for a different model: kept for reference, not applied. */
+  stale_site_calibration?: Calibration | null;
   external_validation: Record<string, ExternalSummary> | null;
 }
 
@@ -114,8 +127,10 @@ export interface Insights {
     mean_per_day: number;
     next_days: { date: string; expected: number }[];
   } | null;
-  labels_needed_to_learn: number;
   labeled: { tb: number; not_tb: number };
+  /** Confirmed films needed before they suggest a threshold. */
+  needed: { tb: number; not_tb: number };
+  suggestions: Suggestion[];
   daily_volume: DayVolume[];
   score_histogram: HistogramBin[];
   turnaround: {
@@ -197,14 +212,18 @@ export const api = {
   review: (id: number, label: 0 | 1 | null, note: string | null, reviewer: string | null) =>
     fetch(`/api/cases/${id}/review`, { method: 'PUT', ...json({ label, note, reviewer }) }).then(unwrap<Case>),
 
-  recalibrate(tb: File[], normal: File[], targetSensitivity: number): Promise<Calibration> {
+  recalibrate(tb: File[], normal: File[], targetSensitivity: number): Promise<Suggestion & { skipped: number }> {
     const form = new FormData();
     for (const f of tb) form.append('tb_files', f);
     for (const f of normal) form.append('normal_files', f);
     form.append('target_sensitivity', String(targetSensitivity));
-    return fetch('/api/recalibrate', { method: 'POST', body: form }).then(unwrap<Calibration>);
+    return fetch('/api/recalibrate', { method: 'POST', body: form }).then(unwrap<Suggestion & { skipped: number }>);
   },
-  resetCalibration: () => fetch('/api/recalibrate', { method: 'DELETE' }).then(unwrap<void>),
+  discardUploadedFilms: () => fetch('/api/recalibrate', { method: 'DELETE' }).then(unwrap<void>),
+  /** Sends the number that was on the screen, so that nobody accepts one they have not seen. */
+  acceptThreshold: ({ source, threshold }: Suggestion, acceptedBy: string | null) =>
+    fetch('/api/threshold', { method: 'PUT', ...json({ source, threshold, accepted_by: acceptedBy }) }).then(unwrap<void>),
+  resetThreshold: () => fetch('/api/threshold', { method: 'DELETE' }).then(unwrap<void>),
 };
 
 export const imageUrl = (c: Case, kind: 'original' | 'heatmap' | 'model_input') =>

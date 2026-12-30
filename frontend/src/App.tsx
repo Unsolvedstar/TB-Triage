@@ -106,7 +106,7 @@ function Shell() {
             <a href="#/calibration" className="pill" style={{ textDecoration: 'none' }} title="Active flag threshold">
               <Icon name="sliders" size={12} />
               Threshold {pctFine(info.active_threshold)}
-              <span className="subtle">· {info.threshold_source === 'site' ? 'site' : info.threshold_source === 'learned' ? 'learned' : 'default'}</span>
+              <span className="subtle">· {info.threshold_source === 'default' ? 'default' : 'site'}</span>
             </a>
           ) : null}
           <button className="btn ghost icon" onClick={toggleTheme} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} title="Theme">

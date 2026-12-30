@@ -49,7 +49,7 @@ export function Dashboard() {
       <div className="page-head">
         <div>
           <h1>Dashboard</h1>
-          <p>Queue health and what the model has learned from your reviewers. Sample films are excluded.</p>
+          <p>Queue health and how the flags compare with your reviewers. Sample films are excluded.</p>
         </div>
       </div>
       {error && <div className="banner critical" style={{ marginBottom: 16 }}><Icon name="alert" /> {error}</div>}
@@ -118,7 +118,7 @@ export function Dashboard() {
       </div>
 
       <div className="grid cols-3" style={{ marginTop: 16 }}>
-        <LearningCard ins={ins} flagRate={flagRate} nScored={scored.length} />
+        <SuggestionCard ins={ins} flagRate={flagRate} nScored={scored.length} />
         <DriftCard ins={ins} />
         <ForecastCard flagRate={scored.length ? flagRate : 0.3} observed={scored.length > 0} learned={ins?.arrival_forecast?.mean_per_day ?? null} />
       </div>
@@ -126,39 +126,45 @@ export function Dashboard() {
   );
 }
 
-function LearningCard({ ins, flagRate, nScored }: { ins: Insights | null; flagRate: number; nScored: number }) {
-  const need = 20;
-  const tb = ins?.labeled.tb ?? 0;
-  const notTb = ins?.labeled.not_tb ?? 0;
+function SuggestionCard({ ins, flagRate, nScored }: { ins: Insights | null; flagRate: number; nScored: number }) {
+  const need = ins?.needed ?? { tb: 20, not_tb: 20 };
+  const suggested = ins?.suggestions.find((s) => s.source === 'learned')?.threshold;
+  const inUse = ins?.threshold;
   // A threshold that flags most films keeps sensitivity but gives triage little to work with.
   const lowBenefit = nScored >= 30 && flagRate > 0.5;
   return (
     <div className="card">
-      <div className="card-head"><h3>Threshold learning</h3></div>
+      <div className="card-head"><h3>Suggested threshold</h3></div>
       <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <p className="muted" style={{ fontSize: 13 }}>
-          {ins?.threshold_source === 'site'
-            ? 'A site calibration is active, so it takes priority over the learned threshold.'
-            : ins?.threshold_source === 'learned'
-              ? 'The flag threshold is tuned from your confirmed outcomes.'
-              : `Confirm ${need} TB and ${need} not-TB films and the threshold tunes itself to this site.`}
+          {suggested === undefined || inUse === undefined ? (
+            `Confirm ${need.tb} TB and ${need.not_tb} not-TB films, and the app suggests a threshold for this site. Nothing changes until someone accepts it.`
+          ) : pctFine(suggested) === pctFine(inUse) ? (
+            'The threshold in use fits your confirmed outcomes.'
+          ) : (
+            <>
+              Your confirmed outcomes suggest a threshold of {pctFine(suggested)} instead of {pctFine(inUse)}.{' '}
+              <a href="#/calibration">Compare the two</a>
+            </>
+          )}
         </p>
         {lowBenefit && (
           <div className="banner warning">
             <Icon name="alert" />
             <span>
-              <b>{pct(flagRate)} of films are flagged.</b> Holding sensitivity on this site's films needs a very low threshold,
-              so prioritisation helps little. The model may not separate TB well on these films; check image quality and the model card.
+              <b>{pct(flagRate)} of films are flagged,</b> so prioritisation helps little.{' '}
+              {ins?.threshold_source === 'default' ? "A threshold of this site's own may help. If not, the" : 'The'} model may not
+              separate TB well on these films; check image quality and the model card.
             </span>
           </div>
         )}
-        {[['TB confirmed', tb], ['Not TB', notTb]].map(([label, n]) => (
-          <div key={label as string}>
+        {([['TB confirmed', ins?.labeled.tb ?? 0, need.tb], ['Not TB', ins?.labeled.not_tb ?? 0, need.not_tb]] as const).map(([label, n, of]) => (
+          <div key={label}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
               <span>{label}</span>
-              <span className="tnum muted">{Math.min(n as number, need)} / {need}</span>
+              <span className="tnum muted">{Math.min(n, of)} / {of}</span>
             </div>
-            <div className="meter" style={{ marginTop: 4 }}><div style={{ width: `${Math.min(1, (n as number) / need) * 100}%` }} /></div>
+            <div className="meter" style={{ marginTop: 4 }}><div style={{ width: `${Math.min(1, n / of) * 100}%` }} /></div>
           </div>
         ))}
       </div>

@@ -1,18 +1,15 @@
 """
-Learning-from-use analytics built on the feedback log.
+Analytics built on the feedback log.
 
-Three pieces:
-  * learned_calibration: re-tune the flag threshold from reviewer-confirmed cases
+  * feedback_agreement: how the flags line up with reviewer-confirmed cases
   * detect_drift: has the flag rate shifted away from its earlier baseline?
   * forecast_arrivals: expected films/day from the logged weekday pattern
 
-Caveat that applies to all of it: only films a reviewer chose to confirm carry
-labels, so the learned threshold inherits whatever bias is in what gets reviewed.
+Only films a reviewer chose to confirm carry labels, so the agreement inherits
+whatever bias is in what gets reviewed.
 """
 from collections import defaultdict
 from datetime import datetime, timedelta
-
-from src.recalibrate import MIN_PER_CLASS, recalibrate_threshold
 
 DRIFT_WINDOW = 50
 DRIFT_MIN_PER_WINDOW = 30
@@ -20,21 +17,8 @@ DRIFT_ALERT_DELTA = 0.15
 MIN_FORECAST_DAYS = 7
 
 
-def learned_calibration(labeled, target_sensitivity: float = 0.95,
-                        min_per_class: int = MIN_PER_CLASS) -> dict | None:
-    """Threshold re-tuned on confirmed outcomes, or None until there are enough of both classes."""
-    if not labeled:
-        return None
-    y_true = [label for label, _ in labeled]
-    y_prob = [prob for _, prob in labeled]
-    try:
-        return recalibrate_threshold(y_true, y_prob, target_sensitivity, min_per_class)
-    except ValueError:
-        return None
-
-
 def feedback_agreement(labeled, threshold: float) -> dict | None:
-    """How the current flags line up with reviewer outcomes (sens/spec on confirmed cases)."""
+    """How the flags at this threshold line up with reviewer outcomes (sens/spec on confirmed cases)."""
     tb = [p for label, p in labeled if label == 1]
     normal = [p for label, p in labeled if label == 0]
     if not labeled:
@@ -50,7 +34,7 @@ def detect_drift(scans, window: int = DRIFT_WINDOW, threshold: float | None = No
     """Compare the flag rate of the latest `window` scans with the `window` scans before them.
 
     With `threshold`, both windows are re-flagged at that one threshold from their stored
-    probabilities, so a threshold change (learning, site calibration) is not mistaken for drift
+    probabilities, so a new threshold is not mistaken for drift
     in the incoming films. Without it, each scan's flag as recorded when it was scored is used.
     """
     if threshold is None:

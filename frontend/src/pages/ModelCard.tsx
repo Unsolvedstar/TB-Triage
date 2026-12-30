@@ -113,7 +113,7 @@ export function ModelCard() {
             <ul>
               <li>A lung-segmentation U-Net crops each film to the lung fields. {text.contrast}</li>
               <li>{text.network}</li>
-              <li>The flag threshold is set for {info ? pct(info.target_sensitivity) : '95%'} sensitivity {text.threshold}, then re-tuned per site.</li>
+              <li>The flag threshold is set for {info ? pct(info.target_sensitivity) : '95%'} sensitivity {text.threshold}. A site can calibrate its own.</li>
               <li>{text.heatmap}</li>
               <li>An out-of-distribution check warns on films unlike the training data.</li>
               {card?.lung_check && <li>A second check labels films that are not flagged for TB but show lung changes.</li>}

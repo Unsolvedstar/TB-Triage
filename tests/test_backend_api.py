@@ -1,5 +1,7 @@
 import csv
 import io
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -61,23 +63,51 @@ def _calibration_files():
     return files
 
 
-def test_recalibrate_applies_site_threshold(client):
-    r = client.post("/api/recalibrate", files=_calibration_files())
-    assert r.status_code == 200
+def _suggestions(client):
+    return {s["source"]: s for s in client.get("/api/insights").json()["suggestions"]}
+
+
+def _accept(client, suggestion, by=None):
+    return client.put("/api/threshold", json={"source": suggestion["source"], "threshold": suggestion["threshold"], "accepted_by": by})
+
+
+def _in_use(client):
     info = client.get("/api/model-info").json()
-    assert info["site_calibration"]["threshold"] == r.json()["threshold"]
+    return info["active_threshold"], info["threshold_source"]
+
+
+def test_uploaded_films_suggest_a_threshold_and_a_person_accepts_it(client):
+    r = client.post("/api/recalibrate", files=[*_calibration_files(), ("tb_files", ("broken.png", b"no picture", "image/png"))])
+    suggestion = r.json()
+    assert r.status_code == 200 and suggestion["skipped"] == 1 and suggestion["n_tb"] == suggestion["n_normal"] == 20
+    assert _in_use(client) == (0.5, "default")  # nothing has changed yet
+    assert _suggestions(client)["site"]["threshold"] == suggestion["threshold"]
+
+    assert _accept(client, suggestion, "dr k").status_code == 204
+    assert _in_use(client) == (suggestion["threshold"], "site") and _suggestions(client) == {}
+    assert client.get("/api/model-info").json()["site_calibration"]["accepted_by"] == "dr k"
     assert client.post("/api/triage", files=[("files", ("a.png", _png(1), "image/png"))]).json()[0]["site_calibrated"]
-    client.delete("/api/recalibrate")
-    assert client.get("/api/model-info").json()["site_calibration"] is None
+
+    client.delete("/api/threshold")
+    assert _in_use(client) == (0.5, "default") and client.get("/api/model-info").json()["site_calibration"] is None
 
 
-def test_site_calibration_survives_restart(client):
+def test_discarded_suggestion_can_no_longer_be_accepted(client):
+    suggestion = client.post("/api/recalibrate", files=_calibration_files()).json()
+    assert client.delete("/api/recalibrate").status_code == 204
+    assert _suggestions(client) == {} and _accept(client, suggestion).status_code == 409
+    assert _in_use(client) == (0.5, "default")
+
+
+def test_open_suggestion_and_accepted_threshold_survive_a_restart(client):
     threshold = client.post("/api/recalibrate", files=_calibration_files()).json()["threshold"]
     main._state.clear()
     with TestClient(main.app, base_url="http://localhost") as again:
-        info = again.get("/api/model-info").json()
-    assert info["threshold_source"] == "site"
-    assert info["site_calibration"]["threshold"] == threshold
+        assert _in_use(again) == (0.5, "default")
+        assert _accept(again, _suggestions(again)["site"]).status_code == 204
+    main._state.clear()
+    with TestClient(main.app, base_url="http://localhost") as again:
+        assert _in_use(again) == (threshold, "site")
 
 
 def test_demo_cases_endpoint_is_safe(client):
@@ -89,19 +119,60 @@ def test_feedback_unknown_scan_404(client):
     assert client.post("/api/feedback", json={"scan_id": 999, "label": 1}).status_code == 404
 
 
-def test_feedback_loop_learns_threshold(client):
-    ids = []
-    for i in range(40):
-        r = client.post("/api/triage", files=[("files", (f"f{i}.png", _png(i), "image/png"))])
-        ids.append(r.json()[0]["scan_id"])
-    assert client.get("/api/model-info").json()["threshold_source"] == "default"
+def test_feedback_reaches_the_insights(client):
+    ids = [client.post("/api/triage", files=[("files", (f"f{i}.png", _png(i), "image/png"))]).json()[0]["scan_id"] for i in range(4)]
     for n, sid in enumerate(ids):
         assert client.post("/api/feedback", json={"scan_id": sid, "label": n % 2}).status_code == 204
-    info = client.get("/api/model-info").json()
-    assert info["threshold_source"] == "learned"
-    assert info["learned_calibration"]["n_tb"] == 20
     ins = client.get("/api/insights").json()
-    assert ins["n_scans"] == 40 and ins["agreement"]["n_labeled"] == 40
+    assert ins["n_scans"] == 4 and ins["agreement"]["n_labeled"] == 4 and ins["labeled"] == {"tb": 2, "not_tb": 2}
+
+
+def _scored(p, label=None):
+    """A film in the worklist with this score, signed off if there is a label."""
+    store = main._state["store"]
+    case_id = store.create("f.png", "png")
+    store.complete(case_id, p, 0.5, None, None, [], main._model_version())
+    if label is not None:
+        store.set_review(case_id, label)
+    return case_id
+
+
+def test_confirmed_cases_suggest_a_threshold_but_never_change_it(client):
+    for i in range(20):
+        _scored(0.02 * i, 0)
+    for i in range(1, 20):
+        _scored(0.3 + 0.03 * i, 1)
+    waiting = _scored(0.45)
+    assert _suggestions(client) == {} and client.get("/api/insights").json()["needed"] == {"tb": 20, "not_tb": 20}
+
+    _scored(0.3, 1)
+    suggestion = _suggestions(client)["learned"]
+    assert suggestion["threshold"] == pytest.approx(0.3956, abs=1e-4)  # half-way from 0.5 to 0.3 in log-odds
+    assert suggestion["now"]["sensitivity"] == 13 / 20 and suggestion["sensitivity"] == 16 / 20
+    assert suggestion["waiting"] == {"films": 1, "flagged_now": 0, "flagged": 1}
+    assert _in_use(client) == (0.5, "default") and not client.get(f"/api/cases/{waiting}").json()["flagged"]
+
+    _scored(0.2, 1)  # another outcome comes in before anybody accepts: the number they saw is out of date
+    assert _accept(client, suggestion).status_code == 409 and _in_use(client) == (0.5, "default")
+    newer = _suggestions(client)["learned"]
+    assert _accept(client, newer).status_code == 204
+    assert _in_use(client) == (newer["threshold"], "learned") and client.get(f"/api/cases/{waiting}").json()["flagged"]
+    assert client.post("/api/triage?log=false", files=[("files", ("a.png", _png(1), "image/png"))]).json()[0]["site_calibrated"]
+
+    _scored(0.1, 1)  # later outcomes suggest again, still from the model's own threshold, and change nothing
+    assert _suggestions(client)["learned"]["threshold"] == pytest.approx(0.25, abs=1e-4)
+    assert _in_use(client) == (newer["threshold"], "learned")
+
+
+def test_cases_go_on_with_the_share_of_tb_the_site_chose(client):
+    main._state["settings"]["site_calibration"] = {"threshold": 0.1, "target_sensitivity": 0.97, "model_version": main._model_version()}
+    assert _in_use(client) == (0.1, "site")  # as saved before suggestions existed
+    assert client.get("/api/insights").json()["needed"] == {"tb": 33, "not_tb": 20}
+    for i in range(33):
+        assert _suggestions(client) == {}
+        _scored(0.5, 0)
+        _scored(0.5, 1)
+    assert _suggestions(client)["learned"]["target_sensitivity"] == 0.97
 
 
 def test_log_false_skips_store(client):
@@ -279,34 +350,33 @@ def _swap_model_version(version):
     main._state["config"] = {**main._state["config"], "version": version}
 
 
-def test_learned_threshold_only_uses_current_models_scores(client):
+def test_cases_only_suggest_with_the_current_models_scores(client):
     for i in range(40):
         sid = client.post("/api/triage", files=[("files", (f"f{i}.png", _png(i), "image/png"))]).json()[0]["scan_id"]
         client.post("/api/feedback", json={"scan_id": sid, "label": i % 2})
-    assert client.get("/api/model-info").json()["threshold_source"] == "learned"
+    assert _suggestions(client)["learned"]["n_tb"] == 20
 
     _swap_model_version("v-next")  # a new model is deployed; the 40 reviews were scored by the old one
-    info = client.get("/api/model-info").json()
-    assert info["threshold_source"] == "default" and info["learned_calibration"] is None
+    assert _suggestions(client) == {}
     assert client.get("/api/insights").json()["labeled"] == {"tb": 0, "not_tb": 0}
 
     assert client.post("/api/cases/rescore").json()["requeued"] == 40  # re-scoring brings the reviews back
     main.process_pending()
-    info = client.get("/api/model-info").json()
-    assert info["threshold_source"] == "learned" and info["learned_calibration"]["n_tb"] == 20
+    assert _suggestions(client)["learned"]["n_tb"] == 20
 
 
-def test_site_calibration_from_another_model_is_paused(client):
-    client.post("/api/recalibrate", files=_calibration_files())
-    assert client.get("/api/model-info").json()["threshold_source"] == "site"
+def test_threshold_accepted_for_another_model_is_paused(client):
+    _accept(client, client.post("/api/recalibrate", files=_calibration_files()).json())
+    client.post("/api/recalibrate", files=_calibration_files())  # and another suggestion is still open
+    assert _in_use(client)[1] == "site"
 
     _swap_model_version("v-next")
     info = client.get("/api/model-info").json()
     assert info["threshold_source"] == "default"
-    assert info["site_calibration"] is None
+    assert info["site_calibration"] is None and _suggestions(client) == {}
     assert info["stale_site_calibration"]["model_version"] != "v-next"
 
-    client.post("/api/recalibrate", files=_calibration_files())  # recalibrating with the new model resumes it
+    _accept(client, client.post("/api/recalibrate", files=_calibration_files()).json())  # films scored by the new model
     info = client.get("/api/model-info").json()
     assert info["threshold_source"] == "site" and info["stale_site_calibration"] is None
 
@@ -329,10 +399,12 @@ def test_other_websites_cannot_change_anything(client, monkeypatch):
     for origin in ("https://attacker.example", "null", "http://localhost:5173"):  # the last is another program on this computer
         sender = {"Origin": origin}
         answers = [client.post("/api/recalibrate", files=_calibration_files(), headers=sender),
+                   client.put("/api/threshold", json={"source": "learned", "threshold": 0.9}, headers=sender),
+                   client.delete("/api/threshold", headers=sender),
                    client.post("/api/cases", files=[("files", ("b.png", _png(1), "image/png"))], headers=sender),
                    client.put(f"/api/cases/{case_id}/review", json={"label": 0}, headers=sender),
                    client.delete(f"/api/cases/{case_id}", headers=sender)]
-        assert [r.status_code for r in answers] == [403] * 4
+        assert [r.status_code for r in answers] == [403] * 6
     assert before == (client.get("/api/model-info").json()["active_threshold"], client.get("/api/cases").json())
 
 
@@ -377,3 +449,35 @@ def test_export_holds_no_spreadsheet_formulas(client):
     cells = [cell for row in rows for value in row for cell in value.replace(",", ";").split(";")]
     assert not [c for c in cells if c.strip().startswith(("=", "+", "-", "@"))]
     assert [row[2] for row in rows[1:]] == ["'=HYPERLINK(%22https://attacker.example%22,%22open%22).png", "film;'=1+1.png", "'+27.png", "plain-name.png"]
+
+
+@pytest.mark.parametrize("path, fields", [("/api/cases", ["files"]), ("/api/triage", ["files"]),
+                                          ("/api/recalibrate", ["tb_files", "normal_files"])])
+def test_app_keeps_answering_while_films_are_opened(client, monkeypatch, path, fields):
+    opening, go_on, load_film = threading.Event(), threading.Event(), main.load_film
+
+    def slow(raw, name):
+        opening.set()
+        go_on.wait(20)
+        return load_film(raw, name)
+
+    monkeypatch.setattr(main, "load_film", slow)
+    with ThreadPoolExecutor() as pool:
+        films = pool.submit(client.post, path, files=[(f, ("a.png", _png(1), "image/png")) for f in fields])
+        assert opening.wait(10)
+        try:
+            assert pool.submit(client.get, "/api/health").result(timeout=5).status_code == 200
+        finally:
+            go_on.set()
+        assert films.result(timeout=20).status_code in (200, 400)  # 400: one film of each kind is too few to calibrate
+
+
+def test_film_that_could_not_be_scored_can_still_be_signed_off(client, monkeypatch):
+    _upload(client, "a.png")
+    monkeypatch.setattr(main, "_analyze", lambda pil: 1 / 0)
+    main.process_pending()
+    row = _csv(client)
+    assert row["flagged"] == "" and row["tb_probability"] == ""  # unknown, which is not the same as "not flagged"
+    case = client.put("/api/cases/1/review", json={"label": 1, "note": "read without a score"}).json()
+    assert case["status"] == "error" and case["review_label"] == 1
+    assert client.get("/api/insights").json()["labeled"] == {"tb": 0, "not_tb": 0}  # there is no score to count

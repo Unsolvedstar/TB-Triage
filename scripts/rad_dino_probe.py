@@ -40,6 +40,7 @@ from src.dataset import film_format
 from src.model import build_model
 from src.preprocess_cache import build_cache, cache_dir_for
 from src.rad_dino import film_features, part_features
+from src.recalibrate import AIMS
 
 ARCH = "rad_dino"
 FEATURES = Path("data/cache/features/raddino_280")
@@ -256,8 +257,9 @@ def fit(manifest: str, out: Path, sensitivity: float) -> None:
     rows, scores = unseen_scores(X[train], hospital[train], y[train])
     rows = train[rows]
     scale, shift = probability_scale(group[rows].astype(str), y[rows], scores)
-    cut = cut_off(hospital[rows], y[rows], scores, sensitivity)
-    threshold = 1 / (1 + np.exp(-(scale * cut + shift)))
+    cuts = {aim: cut_off(hospital[rows], y[rows], scores, aim) for aim in sorted({*AIMS, sensitivity})}
+    thresholds = {aim: 1 / (1 + np.exp(-(scale * cut + shift))) for aim, cut in cuts.items()}
+    threshold = thresholds[sensitivity]
 
     val = np.flatnonzero(split == "val")
     val_auc = roc_auc_score(y[val], film_scores(X[val], (w, b)))
@@ -274,6 +276,7 @@ def fit(manifest: str, out: Path, sensitivity: float) -> None:
     torch.save({k: v.half() if k.startswith("encoder.") else v for k, v in model.state_dict().items()}, out / "best_model.pt")
     (out / "config.json").write_text(json.dumps({
         "architecture": ARCH, "triage_threshold": threshold, "target_sensitivity": sensitivity,
+        "thresholds": thresholds,  # one for every aim a site can choose (src/recalibrate.py)
         "training": {"method": "part_probe", "directions": DIRECTIONS, "l2": L2, "val_auc": val_auc, "manifest": manifest,
                      "n_train": len(train), "cut_off_from_unseen": both_classes(hospital[train], y[train]),
                      "sources": df.source.iloc[train].value_counts().to_dict()}}, indent=2))

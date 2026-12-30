@@ -60,6 +60,11 @@ def test_learning_signals_exclude_samples_and_unscored(store):
         store.complete(cid, p, 0.5, None, None, [], "v")
         store.set_review(cid, 1)
     store.set_review(unscored, 0)
+    waiting = store.create("w.png", "png")
+    assert store.waiting("v") == []
+    store.complete(waiting, 0.4, 0.5, None, None, [], "v")
+    assert store.waiting("v") == [0.4] and store.waiting("older") == []
+    store.delete(waiting)
     assert store.labeled() == [(1, 0.9)]
     assert [s["probability"] for s in store.scans()] == [0.9]
 
